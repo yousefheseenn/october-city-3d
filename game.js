@@ -446,6 +446,501 @@ function crime(amount) {
 }
 
 const input = { gas: false, brake: false, left: false, right: false };
+
+// ---------------- اللاعب على رجله والأسلحة ----------------
+
+const weaponChipEl = document.getElementById('weapon');
+const wheelEl = document.getElementById('weaponWheel');
+const wheelListEl = document.getElementById('weaponList');
+const vehicleBtn = document.getElementById('vehicleBtn');
+const fireBtn = document.getElementById('fireBtn');
+const weaponBtn = document.getElementById('weaponBtn');
+
+state.onFoot = false;
+state.firing = false;
+state.aiming = false;
+
+const foot = { speed: 0, phase: 0, cooldown: 0 };
+
+function buildCharacter() {
+    const group = new THREE.Group();
+    const skin = new THREE.MeshPhongMaterial({ color: 0xc08a5e, shininess: 10 });
+    const shirt = new THREE.MeshPhongMaterial({ color: 0x2f4f7a, shininess: 16 });
+    const pants = new THREE.MeshPhongMaterial({ color: 0x24262d, shininess: 10 });
+    const shoeMat = new THREE.MeshLambertMaterial({ color: 0x111216 });
+    const hairMat = new THREE.MeshPhongMaterial({ color: 0x171210, shininess: 26 });
+
+    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.66, 0.32), shirt);
+    torso.position.y = 1.2;
+    const hips = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.26, 0.3), pants);
+    hips.position.y = 0.84;
+    const neck = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.1, 0.15), skin);
+    neck.position.y = 1.58;
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.27, 0.3, 0.27), skin);
+    head.position.y = 1.75;
+    const hair = new THREE.Mesh(new THREE.BoxGeometry(0.29, 0.1, 0.29), hairMat);
+    hair.position.y = 1.9;
+    group.add(torso, hips, neck, head, hair);
+
+    const armPivot = (side) => {
+        const pivot = new THREE.Group();
+        pivot.position.set(side * 0.36, 1.47, 0);
+        const upper = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.58, 0.17), shirt);
+        upper.position.y = -0.3;
+        const hand = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.16, 0.16), skin);
+        hand.position.y = -0.66;
+        pivot.add(upper, hand);
+        group.add(pivot);
+        return pivot;
+    };
+    const legPivot = (side) => {
+        const pivot = new THREE.Group();
+        pivot.position.set(side * 0.14, 0.84, 0);
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.7, 0.19), pants);
+        leg.position.y = -0.36;
+        const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.12, 0.3), shoeMat);
+        shoe.position.set(0, -0.78, 0.05);
+        pivot.add(leg, shoe);
+        group.add(pivot);
+        return pivot;
+    };
+    const armL = armPivot(-1);
+    const armR = armPivot(1);
+    const legL = legPivot(-1);
+    const legR = legPivot(1);
+
+    const blob = new THREE.Mesh(
+        new THREE.PlaneGeometry(1.7, 1.7),
+        new THREE.MeshBasicMaterial({ map: carShadow.material.map, transparent: true, depthWrite: false })
+    );
+    blob.rotation.x = -Math.PI / 2;
+    blob.position.y = 0.04;
+    group.add(blob);
+
+    scene.add(group);
+    return { group, armL, armR, legL, legR, head };
+}
+
+const hero = buildCharacter();
+hero.group.visible = false;
+
+const gunMesh = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.12, 0.36), new THREE.MeshPhongMaterial({ color: 0x1b1e24, shininess: 70 }));
+gunMesh.position.set(0, -0.72, 0.16);
+gunMesh.visible = false;
+hero.armR.add(gunMesh);
+
+const bladeMesh = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.5), new THREE.MeshPhongMaterial({ color: 0xb9c2cc, shininess: 120 }));
+bladeMesh.position.set(0, -0.74, 0.3);
+bladeMesh.visible = false;
+hero.armR.add(bladeMesh);
+
+const WEAPONS = [
+    { id: 'fists', name: 'إيدين', icon: '✊', melee: true, range: 2.7, cooldown: 0.42, push: 7 },
+    { id: 'blade', name: 'مطواة', icon: '🗡', melee: true, range: 3.3, cooldown: 0.5, push: 9 },
+    { id: 'pistol', name: 'مسدس', icon: '🔫', melee: false, range: 78, cooldown: 0.32, spread: 0.03 },
+    { id: 'smg', name: 'رشاش', icon: '💥', melee: false, range: 62, cooldown: 0.1, spread: 0.06 },
+];
+let weaponIndex = 0;
+
+const sparkGeo = new THREE.SphereGeometry(0.085, 6, 4);
+const sparks = [];
+for (let i = 0; i < 16; i++) {
+    const mesh = new THREE.Mesh(sparkGeo, new THREE.MeshBasicMaterial({ color: 0xffd58a, transparent: true, opacity: 1 }));
+    mesh.visible = false;
+    scene.add(mesh);
+    sparks.push({ mesh, life: 0, vx: 0, vy: 0, vz: 0 });
+}
+
+function spawnSpark(x, y, z, spread, color) {
+    let slot = sparks[0];
+    for (const item of sparks) {
+        if (item.life <= 0) { slot = item; break; }
+    }
+    slot.mesh.position.set(x, y, z);
+    slot.mesh.visible = true;
+    slot.mesh.material.color.setHex(color || 0xffd58a);
+    slot.life = 0.28 + Math.random() * 0.16;
+    const power = spread || 4;
+    slot.vx = (Math.random() - 0.5) * power;
+    slot.vy = 1.2 + Math.random() * 2.6;
+    slot.vz = (Math.random() - 0.5) * power;
+}
+
+function updateSparks(dt) {
+    for (const item of sparks) {
+        if (item.life <= 0) continue;
+        item.life -= dt;
+        item.vy -= 17 * dt;
+        const pos = item.mesh.position;
+        pos.x += item.vx * dt;
+        pos.z += item.vz * dt;
+        pos.y = Math.max(0.06, pos.y + item.vy * dt);
+        const k = Math.max(0, Math.min(1, item.life / 0.32));
+        item.mesh.material.opacity = k;
+        item.mesh.scale.setScalar(0.6 + k * 0.7);
+        if (item.life <= 0) item.mesh.visible = false;
+    }
+}
+
+const tracers = [];
+for (let i = 0; i < 8; i++) {
+    const geo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+    const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0xfff0bc, transparent: true, opacity: 0.9 }));
+    line.visible = false;
+    line.frustumCulled = false;
+    scene.add(line);
+    tracers.push({ line, life: 0 });
+}
+
+function showTracer(from, to) {
+    let slot = tracers[0];
+    for (const item of tracers) {
+        if (item.life <= 0) { slot = item; break; }
+    }
+    const attr = slot.line.geometry.attributes.position;
+    attr.setXYZ(0, from.x, from.y, from.z);
+    attr.setXYZ(1, to.x, to.y, to.z);
+    attr.needsUpdate = true;
+    slot.line.visible = true;
+    slot.life = 0.07;
+}
+
+function updateTracers(dt) {
+    for (const item of tracers) {
+        if (item.life <= 0) continue;
+        item.life -= dt;
+        item.line.material.opacity = Math.max(0, item.life / 0.07) * 0.9;
+        if (item.life <= 0) item.line.visible = false;
+    }
+}
+
+const flash = new THREE.Sprite(new THREE.SpriteMaterial({ color: 0xffe6a8, transparent: true, opacity: 1, depthWrite: false }));
+flash.scale.set(1.1, 1.1, 1);
+flash.visible = false;
+scene.add(flash);
+let flashLife = 0;
+
+function gunSound(kind) {
+    if (!audio.ctx || !audio.enabled || !audio.noiseBuffer) return;
+    const ctx = audio.ctx;
+    const src = ctx.createBufferSource();
+    src.buffer = audio.noiseBuffer;
+    src.playbackRate.value = kind === 'smg' ? 1.7 : kind === 'punch' ? 0.7 : 1.1;
+    const filter = ctx.createBiquadFilter();
+    filter.type = kind === 'punch' ? 'lowpass' : 'highpass';
+    filter.frequency.value = kind === 'punch' ? 300 : 1100;
+    const gain = ctx.createGain();
+    const level = kind === 'punch' ? 0.1 : 0.19;
+    const dur = kind === 'punch' ? 0.13 : 0.11;
+    gain.gain.setValueAtTime(level, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + dur);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.start();
+    src.stop(ctx.currentTime + dur + 0.02);
+}
+
+function muzzlePoint() {
+    const rightX = Math.cos(player.a);
+    const rightZ = -Math.sin(player.a);
+    return new THREE.Vector3(
+        player.x + Math.sin(player.a) * 0.55 + rightX * 0.26,
+        1.34,
+        player.z + Math.cos(player.a) * 0.55 + rightZ * 0.26
+    );
+}
+
+function scarePeds(x, z, radius) {
+    for (const ped of peds) {
+        const dx = ped.x - x;
+        const dz = ped.z - z;
+        const d = Math.hypot(dx, dz);
+        if (d > radius || d < 0.4) continue;
+        ped.vx = (dx / d) * 8.5;
+        ped.vz = (dz / d) * 8.5;
+        ped.panic = 3.6;
+    }
+}
+
+function shoot() {
+    const weapon = WEAPONS[weaponIndex];
+    const dirX = Math.sin(player.a);
+    const dirZ = Math.cos(player.a);
+    const from = muzzlePoint();
+
+    if (weapon.melee) {
+        gunSound('punch');
+        let best = null;
+        let bestD = Infinity;
+        for (const ped of peds) {
+            const dx = ped.x - player.x;
+            const dz = ped.z - player.z;
+            const d = Math.hypot(dx, dz);
+            if (d > weapon.range) continue;
+            const facing = (dx * dirX + dz * dirZ) / (d || 1);
+            if (facing < 0.55) continue;
+            if (d < bestD) { bestD = d; best = ped; }
+        }
+        if (best) {
+            const angle = Math.atan2(best.z - player.z, best.x - player.x);
+            best.vx = Math.cos(angle) * weapon.push;
+            best.vz = Math.sin(angle) * weapon.push;
+            best.panic = 3.4;
+            spawnSpark(best.x, 1.3, best.z, 3.2, 0xffb0a0);
+            scarePeds(player.x, player.z, 24);
+        }
+        return;
+    }
+
+    gunSound(weapon.id);
+    flash.position.copy(from);
+    flash.visible = true;
+    flash.material.opacity = 1;
+    flashLife = 0.055;
+
+    const cosMax = Math.cos(0.16 + weapon.spread * 2);
+    let hitX = null;
+    let hitY = 0;
+    let hitZ = 0;
+    let hitType = '';
+    let hitRef = null;
+    let bestD = Infinity;
+
+    for (const ped of peds) {
+        const dx = ped.x - player.x;
+        const dz = ped.z - player.z;
+        const d = Math.hypot(dx, dz);
+        if (d > weapon.range || d < 0.6) continue;
+        if ((dx * dirX + dz * dirZ) / d < cosMax) continue;
+        if (d < bestD) { bestD = d; hitType = 'ped'; hitRef = ped; hitX = ped.x; hitY = 1.32; hitZ = ped.z; }
+    }
+    for (const item of traffic) {
+        const dx = item.x - player.x;
+        const dz = item.z - player.z;
+        const d = Math.hypot(dx, dz);
+        if (d > weapon.range || d < 0.8) continue;
+        if ((dx * dirX + dz * dirZ) / d < cosMax) continue;
+        if (d < bestD) { bestD = d; hitType = 'car'; hitRef = item; hitX = item.x; hitY = 1.0; hitZ = item.z; }
+    }
+
+    const end = hitX === null
+        ? new THREE.Vector3(player.x + dirX * weapon.range, 1.15, player.z + dirZ * weapon.range)
+        : new THREE.Vector3(hitX, hitY, hitZ);
+    showTracer(from, end);
+
+    if (hitType === 'ped' && hitRef) {
+        const angle = Math.atan2(hitRef.z - player.z, hitRef.x - player.x);
+        hitRef.vx = Math.cos(angle) * 10;
+        hitRef.vz = Math.sin(angle) * 10;
+        hitRef.panic = 4.2;
+        spawnSpark(hitX, hitY, hitZ, 4, 0xff9c86);
+    } else if (hitType === 'car' && hitRef) {
+        hitRef.knocked = 1.8;
+        hitRef.kx = dirX * 7;
+        hitRef.kz = dirZ * 7;
+        spawnSpark(hitX, hitY, hitZ, 5, 0xfff0b0);
+        crashSound(9);
+    }
+    scarePeds(player.x, player.z, 48);
+}
+
+function setWeapon(index) {
+    weaponIndex = ((index % WEAPONS.length) + WEAPONS.length) % WEAPONS.length;
+    const weapon = WEAPONS[weaponIndex];
+    gunMesh.visible = weapon.id === 'pistol' || weapon.id === 'smg';
+    bladeMesh.visible = weapon.id === 'blade';
+    if (weaponChipEl) {
+        weaponChipEl.textContent = weapon.icon + ' ' + weapon.name;
+    }
+    for (const button of wheelListEl.querySelectorAll('.wheel-item')) {
+        button.classList.toggle('is-active', Number(button.dataset.index) === weaponIndex);
+    }
+}
+
+function toggleVehicle() {
+    if (!state.running) return;
+    if (state.onFoot) enterCar();
+    else exitCar();
+}
+
+function exitCar() {
+    if (Math.abs(player.speed) > 5) {
+        say('وقّف العربية الأول', 1.8);
+        return;
+    }
+    player.speed = 0;
+    const rightX = Math.cos(player.a);
+    const rightZ = -Math.sin(player.a);
+    let px = player.x + rightX * 2.2;
+    let pz = player.z + rightZ * 2.2;
+    if (blocked(px, pz, 0.7)) {
+        px = player.x - rightX * 2.2;
+        pz = player.z - rightZ * 2.2;
+    }
+    if (blocked(px, pz, 0.7)) {
+        px = player.x;
+        pz = player.z;
+    }
+    player.x = px;
+    player.z = pz;
+    foot.speed = 0;
+    foot.phase = 0;
+    state.onFoot = true;
+    hero.group.visible = true;
+    setWeapon(weaponIndex);
+    updateVehicleButton();
+    say('نزلت من العربية · زر السلاح يغيّر السلاح', 2.6);
+}
+
+function enterCar() {
+    const carPos = playerCar.group.position;
+    if (Math.hypot(carPos.x - player.x, carPos.z - player.z) > 4.4) {
+        say('قرب من العربية الأول', 1.8);
+        return;
+    }
+    state.onFoot = false;
+    state.firing = false;
+    state.aiming = false;
+    hero.group.visible = false;
+    player.x = carPos.x;
+    player.z = carPos.z;
+    player.a = playerCar.group.rotation.y;
+    player.speed = 0;
+    camYaw = player.a;
+    updateVehicleButton();
+    say('ركبت العربية', 1.6);
+}
+
+function updateVehicleButton() {
+    if (!vehicleBtn) return;
+    if (!state.onFoot) {
+        vehicleBtn.textContent = 'نزول';
+        vehicleBtn.classList.remove('is-ready');
+        return;
+    }
+    const carPos = playerCar.group.position;
+    const near = Math.hypot(carPos.x - player.x, carPos.z - player.z) < 4.4;
+    vehicleBtn.textContent = near ? 'طلوع' : 'نزول';
+    vehicleBtn.classList.toggle('is-ready', near);
+}
+
+function updateOnFoot(dt) {
+    if (foot.cooldown > 0) foot.cooldown -= dt;
+    if (flashLife > 0) {
+        flashLife -= dt;
+        flash.material.opacity = Math.max(0, flashLife / 0.055);
+        if (flashLife <= 0) flash.visible = false;
+    }
+
+    const forward = (input.gas ? 1 : 0) - (input.brake ? 1 : 0);
+    const targetSpeed = forward > 0 ? 4.8 : forward < 0 ? -2.4 : 0;
+    foot.speed += (targetSpeed - foot.speed) * Math.min(1, dt * 8);
+    const turn = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+    player.a += turn * 2.5 * dt * (Math.abs(foot.speed) > 0.25 ? 1 : 0.5);
+
+    const dx = Math.sin(player.a) * foot.speed * dt;
+    const dz = Math.cos(player.a) * foot.speed * dt;
+    if (!blocked(player.x + dx, player.z, 0.62)) player.x += dx;
+    else foot.speed *= 0.35;
+    if (!blocked(player.x, player.z + dz, 0.62)) player.z += dz;
+    else foot.speed *= 0.35;
+
+    player.x = Math.max(EXTENT.minX - 110, Math.min(EXTENT.maxX + 110, player.x));
+    player.z = Math.max(EXTENT.minZ - 110, Math.min(EXTENT.maxZ + 110, player.z));
+
+    foot.phase += Math.abs(foot.speed) * dt * 2.4;
+    const stride = Math.sin(foot.phase * 2.1) * Math.min(0.85, Math.abs(foot.speed) / 3.4);
+    hero.group.position.set(player.x, Math.abs(Math.sin(foot.phase * 2.1)) * 0.035, player.z);
+    hero.group.rotation.y = player.a;
+    hero.legL.rotation.x = stride;
+    hero.legR.rotation.x = -stride;
+    hero.armL.rotation.x = -stride * 0.75;
+    state.aiming = state.firing && WEAPONS[weaponIndex].melee === false;
+    hero.armR.rotation.x = state.aiming ? -1.42 : stride * 0.75;
+
+    if (state.firing && foot.cooldown <= 0) {
+        foot.cooldown = WEAPONS[weaponIndex].cooldown;
+        shoot();
+    }
+
+    if (audio.engineGain && audio.ctx) {
+        audio.engineGain.gain.setTargetAtTime(0, audio.ctx.currentTime, 0.08);
+    }
+    updateVehicleButton();
+}
+
+function openWheel() {
+    if (!wheelEl) return;
+    wheelEl.classList.remove('hidden');
+}
+
+function closeWheel() {
+    if (!wheelEl) return;
+    wheelEl.classList.add('hidden');
+}
+
+function toggleWheel() {
+    if (!wheelEl) return;
+    wheelEl.classList.toggle('hidden');
+}
+
+for (let i = 0; i < WEAPONS.length; i++) {
+    const weapon = WEAPONS[i];
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'wheel-item';
+    button.dataset.index = String(i);
+    button.innerHTML = '<span class="wheel-icon">' + weapon.icon + '</span><span class="wheel-name">' + weapon.name + '</span>';
+    button.addEventListener('click', () => {
+        setWeapon(i);
+        closeWheel();
+        say('السلاح: ' + weapon.name, 1.4);
+    });
+    wheelListEl.appendChild(button);
+}
+
+if (weaponBtn) {
+    weaponBtn.addEventListener('click', () => {
+        toggleWheel();
+        if (!wheelEl.classList.contains('hidden')) setWeapon(weaponIndex);
+    });
+}
+
+if (wheelEl) {
+    wheelEl.addEventListener('click', (event) => {
+        if (event.target === wheelEl) closeWheel();
+    });
+}
+
+if (fireBtn) {
+    const press = (event) => {
+        event.preventDefault();
+        if (!state.running) return;
+        state.firing = true;
+        fireBtn.classList.add('is-down');
+        if (fireBtn.setPointerCapture && event.pointerId !== undefined) {
+            try { fireBtn.setPointerCapture(event.pointerId); } catch (error) { /* ignore */ }
+        }
+    };
+    const release = (event) => {
+        if (event) event.preventDefault();
+        state.firing = false;
+        fireBtn.classList.remove('is-down');
+    };
+    fireBtn.addEventListener('pointerdown', press);
+    fireBtn.addEventListener('pointerup', release);
+    fireBtn.addEventListener('pointercancel', release);
+    fireBtn.addEventListener('lostpointercapture', release);
+    fireBtn.addEventListener('contextmenu', (event) => event.preventDefault());
+}
+
+if (vehicleBtn) {
+    vehicleBtn.addEventListener('click', () => toggleVehicle());
+}
+
+setWeapon(0);
+
 const OUT = 140;
 const blocked = (x, z, r) => {
     if (x < EXTENT.minX - OUT || x > EXTENT.maxX + OUT || z < EXTENT.minZ - OUT || z > EXTENT.maxZ + OUT) return true;
@@ -575,7 +1070,7 @@ function updateTraffic(dt) {
             item.z = rp.z - Math.sin(rp.a) * item.lane;
             item.a = rp.a + (item.dir > 0 ? 0 : Math.PI);
             const gap = Math.hypot(item.x - player.x, item.z - player.z);
-            if (gap < 4.6) {
+            if (gap < 4.6 && !state.onFoot) {
                 item.knocked = 2.2;
                 const angle = Math.atan2(item.z - player.z, item.x - player.x);
                 item.kx = Math.cos(angle) * 18;
@@ -767,6 +1262,39 @@ let camYaw = 0;
 let camSway = 0;
 
 function updateCamera(dt, snap) {
+    if (state.onFoot) {
+        let diff = player.a - camYaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        if (snap) camYaw = player.a;
+        else camYaw += diff * Math.min(1, dt * 7);
+        const aiming = state.aiming ? 1 : 0;
+        const dist = 4.9 - aiming * 1.7;
+        const height = 2.55 - aiming * 0.55;
+        const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, camYaw, 0));
+        camDesired.set(0, height, -dist).applyQuaternion(q).add(new THREE.Vector3(player.x, 0, player.z));
+        if (blocked(camDesired.x, camDesired.z, 0.9)) {
+            const eye = new THREE.Vector3(player.x, height, player.z);
+            const dir = camDesired.clone().sub(eye);
+            for (let t = 0.8; t > 0.2; t -= 0.1) {
+                const probe = eye.clone().add(dir.clone().multiplyScalar(t));
+                if (!blocked(probe.x, probe.z, 0.9)) {
+                    camDesired.copy(probe);
+                    break;
+                }
+            }
+        }
+        if (snap) camera.position.copy(camDesired);
+        else camera.position.lerp(camDesired, Math.min(1, dt * 8));
+        shake = Math.max(0, shake - dt * 3);
+        camLook.set(player.x + Math.sin(camYaw) * 7, aiming ? 1.45 : 1.62, player.z + Math.cos(camYaw) * 7);
+        camera.lookAt(camLook);
+        camera.fov = 62 + aiming * 6;
+        camera.updateProjectionMatrix();
+        sun.position.set(player.x + 150, 205, player.z - 135);
+        sun.target.position.set(player.x, 0, player.z);
+        return;
+    }
     let delta = player.a - camYaw;
     while (delta > Math.PI) delta -= Math.PI * 2;
     while (delta < -Math.PI) delta += Math.PI * 2;
@@ -811,8 +1339,6 @@ function updateCamera(dt, snap) {
 
 const cashEl = document.getElementById('cash');
 const speedEl = document.getElementById('speed');
-const wantedEl = document.getElementById('wanted');
-const starsEl = document.getElementById('stars');
 const missionEl = document.getElementById('missionText');
 const targetEl = document.getElementById('target');
 const clockEl = document.getElementById('clock');
@@ -847,8 +1373,9 @@ function updateHud(dt) {
     if (hudClock < 0.1) return;
     hudClock = 0;
     cashEl.textContent = String(state.cash);
-    speedEl.textContent = String(Math.round(Math.abs(player.speed) * 3.6));
-    wantedEl.classList.add('hidden');
+    const shownSpeed = state.onFoot ? foot.speed : player.speed;
+    speedEl.textContent = String(Math.round(Math.abs(shownSpeed) * 3.6));
+    if (weaponChipEl) weaponChipEl.classList.toggle('hidden', !state.onFoot);
     const mission = state.mission;
     if (mission && state.nextMission === 0) {
         const target = mission.phase === 'pickup' ? mission.from : mission.to;
@@ -859,6 +1386,7 @@ function updateHud(dt) {
         barEl.style.width = Math.max(0, Math.min(100, (mission.time / mission.limit) * 100)) + '%';
         const bearing = Math.atan2(target.x - player.x, target.z - player.z) - player.a;
         arrowEl.classList.remove('hidden');
+        arrowEl.classList.toggle('is-foot', state.onFoot);
         arrowEl.style.transform = 'translateX(-50%) rotate(' + bearing.toFixed(3) + 'rad)';
         arrowEl.style.color = mission.phase === 'pickup' ? '#39c98a' : '#ff6b6b';
     } else {
@@ -1227,11 +1755,29 @@ window.addEventListener('keydown', (event) => {
         input[key] = true;
         event.preventDefault();
     }
+    if (event.code === 'KeyF' || event.code === 'KeyE') {
+        toggleVehicle();
+        event.preventDefault();
+    } else if (event.code === 'Space') {
+        state.firing = true;
+        event.preventDefault();
+    } else if (event.code === 'KeyQ' || event.code === 'Tab') {
+        toggleWheel();
+        event.preventDefault();
+    } else if (/^Digit[1-4]$/.test(event.code)) {
+        setWeapon(Number(event.code.slice(5)) - 1);
+        say('السلاح: ' + WEAPONS[weaponIndex].name, 1.2);
+        event.preventDefault();
+    }
 });
 window.addEventListener('keyup', (event) => {
     const key = keyMap[event.code];
     if (key) {
         input[key] = false;
+        event.preventDefault();
+    }
+    if (event.code === 'Space') {
+        state.firing = false;
         event.preventDefault();
     }
 });
@@ -1309,7 +1855,8 @@ function frame() {
     const elapsed = clock.elapsedTime;
     if (state.running) {
         state.time += dt;
-        updatePlayer(dt);
+        if (state.onFoot) updateOnFoot(dt);
+        else updatePlayer(dt);
         updateTraffic(dt);
         updatePeds(dt);
         updatePolice(dt);
@@ -1320,6 +1867,8 @@ function frame() {
         audio.engineGain.gain.setTargetAtTime(0, audio.ctx.currentTime, 0.1);
     }
     for (const animate of city.animators) animate(elapsed);
+    updateSparks(dt);
+    updateTracers(dt);
     updateCamera(dt, false);
     updateHud(dt);
     mapClock += dt;
@@ -1333,4 +1882,4 @@ function frame() {
 }
 requestAnimationFrame(frame);
 
-window.__game = { state, player, input, police, traffic, peds, city, camera, renderer, scene, THREE, drawBigMap, mapOverlay, applyQuality, setQuality: (q) => { quality = q; applyQuality(); } };
+window.__game = { state, player, foot, hero, WEAPONS, input, police, traffic, peds, city, camera, renderer, scene, THREE, drawBigMap, mapOverlay, applyQuality, setQuality: (q) => { quality = q; applyQuality(); }, toggleVehicle, setWeapon, shoot, getWeapon: () => WEAPONS[weaponIndex] };
