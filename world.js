@@ -52,7 +52,6 @@ for (let i = 0; i < DATA.roads.length; i++) {
         cum: cum,
         len: cum[cum.length - 1],
     });
-    grow(pts);
 }
 
 for (let i = 0; i < DATA.bld.length; i++) {
@@ -75,13 +74,84 @@ for (let i = 0; i < DATA.bld.length; i++) {
         cx: (minX + maxX) / 2,
         cz: (minZ + maxZ) / 2,
     });
-    grow(pts);
 }
 
 for (const row of DATA.places) {
     const p = [row[2] / 10, row[3] / 10];
     PLACES.push({ name: NAMES[row[0]] || '', kind: DATA.pkinds[row[1]] || 'other', x: p[0], z: p[1] });
-    grow([p]);
+}
+
+// ---------------- ضغط المدينة ----------------
+
+const RAW = { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
+for (const road of ROADS) {
+    for (const p of road.pts) {
+        if (p[0] < RAW.minX) RAW.minX = p[0];
+        if (p[0] > RAW.maxX) RAW.maxX = p[0];
+        if (p[1] < RAW.minZ) RAW.minZ = p[1];
+        if (p[1] > RAW.maxZ) RAW.maxZ = p[1];
+    }
+}
+const RAW_CX = (RAW.minX + RAW.maxX) / 2;
+const RAW_CZ = (RAW.minZ + RAW.maxZ) / 2;
+const CORE = 1500;
+const K_CORE = 0.66;
+const K_OUT = 0.34;
+
+const tf = (p) => {
+    const dx = p[0] - RAW_CX;
+    const dz = p[1] - RAW_CZ;
+    const r = Math.hypot(dx, dz);
+    if (r < 0.5) return;
+    const scaled = r <= CORE ? r * K_CORE : CORE * K_CORE + (r - CORE) * K_OUT;
+    const s = scaled / r;
+    p[0] = RAW_CX + dx * s;
+    p[1] = RAW_CZ + dz * s;
+};
+
+for (const road of ROADS) {
+    for (const p of road.pts) tf(p);
+    road.cum = [0];
+    for (let k = 1; k < road.pts.length; k++) {
+        road.cum.push(road.cum[k - 1] + Math.hypot(road.pts[k][0] - road.pts[k - 1][0], road.pts[k][1] - road.pts[k - 1][1]));
+    }
+    road.len = road.cum[road.cum.length - 1];
+}
+
+for (const b of BUILDINGS) {
+    for (const p of b.pts) tf(p);
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const p of b.pts) {
+        if (p[0] < minX) minX = p[0];
+        if (p[0] > maxX) maxX = p[0];
+        if (p[1] < minZ) minZ = p[1];
+        if (p[1] > maxZ) maxZ = p[1];
+    }
+    b.minX = minX; b.maxX = maxX; b.minZ = minZ; b.maxZ = maxZ;
+    b.cx = (minX + maxX) / 2;
+    b.cz = (minZ + maxZ) / 2;
+}
+
+for (const place of PLACES) {
+    const p = [place.x, place.z];
+    tf(p);
+    place.x = p[0];
+    place.z = p[1];
+}
+
+for (const road of ROADS) {
+    for (const p of road.pts) {
+        if (p[0] < EXT.minX) EXT.minX = p[0];
+        if (p[0] > EXT.maxX) EXT.maxX = p[0];
+        if (p[1] < EXT.minZ) EXT.minZ = p[1];
+        if (p[1] > EXT.maxZ) EXT.maxZ = p[1];
+    }
+}
+for (const b of BUILDINGS) {
+    if (b.minX < EXT.minX) EXT.minX = b.minX;
+    if (b.maxX > EXT.maxX) EXT.maxX = b.maxX;
+    if (b.minZ < EXT.minZ) EXT.minZ = b.minZ;
+    if (b.maxZ > EXT.maxZ) EXT.maxZ = b.maxZ;
 }
 
 export const EXTENT = EXT;
@@ -181,9 +251,9 @@ function urbanGroundTexture() {
 
 function roadSurfaceTexture(lanes, oneway) {
     return canvasTexture(128, 256, (ctx, S, H) => {
-        ctx.fillStyle = '#5c5c64';
+        ctx.fillStyle = '#63636b';
         ctx.fillRect(0, 0, S, H);
-        noise(ctx, S, '#5c5c64', 5200, 0.16);
+        noise(ctx, S, '#63636b', 5200, 0.16);
         for (let i = 0; i < 14; i++) {
             const x = Math.random() * S;
             const y = Math.random() * H;
@@ -219,6 +289,24 @@ function roadSurfaceTexture(lanes, oneway) {
                 dash(Math.round(S / 2 - off) - 1, 3, 'rgba(236,232,220,0.62)');
                 dash(Math.round(S / 2 + off) - 1, 3, 'rgba(236,232,220,0.62)');
             }
+        }
+    });
+}
+
+function plainAsphaltTexture() {
+    return canvasTexture(256, 256, (ctx, S) => {
+        ctx.fillStyle = '#5f5f67';
+        ctx.fillRect(0, 0, S, S);
+        noise(ctx, S, '#5f5f67', 4200, 0.15);
+        for (let i = 0; i < 16; i++) {
+            const x = Math.random() * S;
+            const y = Math.random() * S;
+            const r = 6 + Math.random() * 24;
+            const grad = ctx.createRadialGradient(x, y, 1, x, y, r);
+            grad.addColorStop(0, Math.random() < 0.6 ? 'rgba(24,24,28,0.26)' : 'rgba(140,138,130,0.12)');
+            grad.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = grad;
+            ctx.fillRect(x - r, y - r, r * 2, r * 2);
         }
     });
 }
@@ -355,16 +443,23 @@ function asphaltTexture() {
 
 function sidewalkTexture() {
     return canvasTexture(256, 256, (ctx, S) => {
-        noise(ctx, S, '#cdc4b4', 2600, 0.14);
-        const tile = S / 4;
-        for (let y = 0; y < 4; y++) {
-            for (let x = 0; x < 4; x++) {
-                ctx.strokeStyle = 'rgba(120,112,100,0.45)';
-                ctx.lineWidth = 2;
-                ctx.strokeRect(x * tile + 1, y * tile + 1, tile - 2, tile - 2);
-                ctx.fillStyle = `rgba(255,255,255,${Math.random() * 0.07})`;
-                ctx.fillRect(x * tile + 2, y * tile + 2, tile - 4, tile - 4);
+        noise(ctx, S, '#b8b2a6', 2400, 0.09);
+        const tile = S / 8;
+        for (let y = 0; y < 8; y++) {
+            for (let x = 0; x < 8; x++) {
+                ctx.fillStyle = `rgba(${Math.random() < 0.5 ? '255,255,255' : '90,86,80'},${Math.random() * 0.05})`;
+                ctx.fillRect(x * tile + 1, y * tile + 1, tile - 2, tile - 2);
             }
+        }
+        ctx.strokeStyle = 'rgba(108,102,94,0.22)';
+        ctx.lineWidth = 1;
+        for (let i = 0; i <= 8; i++) {
+            ctx.beginPath();
+            ctx.moveTo(i * tile, 0);
+            ctx.lineTo(i * tile, S);
+            ctx.moveTo(0, i * tile);
+            ctx.lineTo(S, i * tile);
+            ctx.stroke();
         }
     });
 }
@@ -771,7 +866,7 @@ function pushRibbon(acc, pts, cum, offset, halfWidth, y, vScale) {
     }
     for (let i = 0; i < n - 1; i++) {
         const a = base + i * 2;
-        acc.idx.push(a, a + 1, a + 3, a, a + 3, a + 2);
+        acc.idx.push(a, a + 3, a + 1, a, a + 2, a + 3);
     }
 }
 
@@ -977,7 +1072,7 @@ export function buildCity(scene, textures) {
     const gctx = groundCanvas.getContext('2d');
     const gx = (x) => (x - EXTENT.minX + (gSpanX - (EXTENT.maxX - EXTENT.minX)) / 2) * gScale;
     const gz = (z) => (z - EXTENT.minZ + (gSpanZ - (EXTENT.maxZ - EXTENT.minZ)) / 2) * gScale;
-    gctx.fillStyle = '#b6a68c';
+    gctx.fillStyle = '#a89b88';
     gctx.fillRect(0, 0, gW, gH);
     for (let i = 0; i < 2600; i++) {
         const r = 6 + Math.random() * 70;
@@ -1044,7 +1139,7 @@ export function buildCity(scene, textures) {
 
     const roadAccs = new Map();
     const sidewalkAcc = makeAcc();
-    const SIDEWALK = 2.7;
+    const SIDEWALK = 2.4;
     for (const road of ROADS) {
         if (road.len < 4) continue;
         const key = road.lanes + '|' + (road.oneway ? 1 : 0);
@@ -1083,32 +1178,66 @@ export function buildCity(scene, textures) {
 
     // ---------------- تقاطعات الشوارع ----------------
 
-    const plainAsphalt = textures.asphalt.clone();
-    plainAsphalt.needsUpdate = true;
+    const plainAsphalt = plainAsphaltTexture();
     plainAsphalt.wrapS = THREE.RepeatWrapping;
     plainAsphalt.wrapT = THREE.RepeatWrapping;
-    plainAsphalt.repeat.set(2, 2);
+    plainAsphalt.repeat.set(3, 3);
+    const hull = (pts) => {
+        const list = pts.slice().sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]));
+        if (list.length < 3) return list;
+        const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+        const lower = [];
+        for (const p of list) {
+            while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+            lower.push(p);
+        }
+        const upper = [];
+        for (let i = list.length - 1; i >= 0; i--) {
+            const p = list[i];
+            while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+            upper.push(p);
+        }
+        lower.pop();
+        upper.pop();
+        return lower.concat(upper);
+    };
+
     const discPos = [];
     const discUv = [];
     const discIdx = [];
-    const SEG = 12;
     for (const [key, list] of nodes) {
         if (list.length < 2) continue;
         const parts = key.split(',');
         const cx = parseInt(parts[0], 10);
         const cz = parseInt(parts[1], 10);
-        let radius = 0;
-        for (const item of list) radius = Math.max(radius, ROADS[item.i].width / 2);
-        radius += 4.6;
+        const mouth = [];
+        for (const item of list) {
+            const road = ROADS[item.i];
+            const n = road.pts.length;
+            const p = item.end === 0 ? road.pts[0] : road.pts[n - 1];
+            const q = item.end === 0 ? road.pts[1] : road.pts[n - 2];
+            let dx = q[0] - p[0];
+            let dz = q[1] - p[1];
+            const l = Math.hypot(dx, dz) || 1;
+            dx /= l;
+            dz /= l;
+            const hw = road.width / 2 + 1.1;
+            const d = hw + 3.2;
+            mouth.push([cx + dx * d - dz * hw, cz + dz * d + dx * hw]);
+            mouth.push([cx + dx * d + dz * hw, cz + dz * d - dx * hw]);
+        }
+        const poly = hull(mouth);
+        if (poly.length < 3) continue;
         const base = discPos.length / 3;
         discPos.push(cx, 0.03, cz);
         discUv.push(0.5, 0.5);
-        for (let i = 0; i <= SEG; i++) {
-            const a = (i / SEG) * Math.PI * 2;
-            discPos.push(cx + Math.cos(a) * radius, 0.03, cz + Math.sin(a) * radius);
-            discUv.push(0.5 + Math.cos(a) * 0.5, 0.5 + Math.sin(a) * 0.5);
+        for (const p of poly) {
+            discPos.push(p[0], 0.03, p[1]);
+            discUv.push(0.5 + (p[0] - cx) / 40, 0.5 + (p[1] - cz) / 40);
         }
-        for (let i = 1; i <= SEG; i++) discIdx.push(base, base + i + 1, base + i);
+        for (let i = 1; i <= poly.length; i++) {
+            discIdx.push(base, base + i, base + i + 1);
+        }
     }
     const discGeo = new THREE.BufferGeometry();
     discGeo.setAttribute('position', new THREE.Float32BufferAttribute(discPos, 3));
@@ -1463,4 +1592,4 @@ export function buildCity(scene, textures) {
             tiles: tileList.length,
         },
     };
-                }
+}
