@@ -1,11 +1,13 @@
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js';
-import { HALF, PITCH, BLOCKS, ROAD_HALF, CITY, BLOCK_SIZE, buildCity, makeTextures, mergeGeoms } from './world.js';
+import { HALF, CITY, ROAD_HALF, EXTENT, CENTER, ROADS, buildCity, makeTextures, mergeGeoms, nextRoad, roadPoint } from './world.js';
 
 const canvas = document.getElementById('scene');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -61,21 +63,23 @@ function makeSky() {
 }
 const sky = makeSky();
 
-const hemi = new THREE.HemisphereLight(0xd8e8f6, 0xa89880, 0.85);
+const hemi = new THREE.HemisphereLight(0xd8e8f6, 0xa89880, 0.62);
 scene.add(hemi);
-const ambient = new THREE.AmbientLight(0xffffff, 0.18);
+const ambient = new THREE.AmbientLight(0xffffff, 0.1);
 scene.add(ambient);
-const sun = new THREE.DirectionalLight(0xfff0d4, 2.1);
+const sun = new THREE.DirectionalLight(0xfff0d4, 2.4);
 sun.position.set(220, 320, 160);
 sun.castShadow = true;
-sun.shadow.mapSize.set(1024, 1024);
+sun.shadow.mapSize.set(2048, 2048);
 sun.shadow.camera.near = 1;
-sun.shadow.camera.far = 320;
-sun.shadow.camera.left = -70;
-sun.shadow.camera.right = 70;
-sun.shadow.camera.top = 70;
-sun.shadow.camera.bottom = -70;
-sun.shadow.bias = -0.0012;
+sun.shadow.camera.far = 620;
+sun.shadow.camera.left = -110;
+sun.shadow.camera.right = 110;
+sun.shadow.camera.top = 110;
+sun.shadow.camera.bottom = -110;
+sun.shadow.bias = -0.0009;
+sun.shadow.normalBias = 0.6;
+sun.shadow.camera.updateProjectionMatrix();
 scene.add(sun);
 scene.add(sun.target);
 const fill = new THREE.DirectionalLight(0xbfd2e8, 0.4);
@@ -218,7 +222,7 @@ const carShadow = (() => {
     return mesh;
 })();
 
-const player = { x: -HALF + 4 * PITCH + 8, z: -HALF + 4 * PITCH + 8, a: 0, speed: 0, steer: 0, spin: 0 };
+const player = { x: city.spawn.x, z: city.spawn.z, a: city.spawn.a, speed: 0, steer: 0, spin: 0, slip: 0 };
 playerCar.group.position.set(player.x, 0, player.z);
 
 // ---------------- المرور ----------------
@@ -241,22 +245,34 @@ const trafficRim = dyn(new THREE.InstancedMesh(CAR.rim, new THREE.MeshPhongMater
 const CAR_COLORS = [0xb5432f, 0x33587f, 0x8a7233, 0x2f6b4f, 0x6b3a63, 0xb07a34, 0x585b62, 0x9c9a94, 0xd8d3c8, 0x1f2a33, 0xc9b23a];
 const traffic = [];
 
-function laneSpawn() {
-    const i = Math.floor(Math.random() * (BLOCKS + 1));
-    const axis = Math.random() < 0.5 ? 0 : 1;
-    const dir = Math.random() < 0.5 ? 1 : -1;
-    const line = -HALF + i * PITCH;
-    const lane = axis === 0 ? -dir * 8 : dir * 8;
-    const along = (Math.random() * 2 - 1) * (HALF - 20);
-    const a = axis === 0 ? (dir > 0 ? 0 : Math.PI) : dir > 0 ? Math.PI / 2 : -Math.PI / 2;
-    return axis === 0 ? { x: line + lane, z: along, axis, dir, a } : { x: along, z: line + lane, axis, dir, a };
+const ROAD_POOL = ROADS.filter((r) => r.len > 60 && r.width > 5.5);
+
+function roadSpawn(nearX, nearZ, radius) {
+    let fallback = null;
+    for (let tries = 0; tries < 30; tries++) {
+        const road = ROAD_POOL[Math.floor(Math.random() * ROAD_POOL.length)];
+        const s = Math.random() * road.len;
+        const p = roadPoint(road, s);
+        const spot = {
+            road: road, ri: ROADS.indexOf(road), s: s,
+            dir: road.oneway ? 1 : (Math.random() < 0.5 ? 1 : -1),
+            x: p.x, z: p.z, a: p.a,
+        };
+        spot.lane = road.oneway ? (road.lanes > 1 ? road.width * 0.18 : 0) : spot.dir * road.width * 0.22;
+        spot.a = p.a + (spot.dir > 0 ? 0 : Math.PI);
+        if (!fallback) fallback = spot;
+        if (nearX === undefined) return spot;
+        if (Math.hypot(p.x - nearX, p.z - nearZ) < radius) return spot;
+    }
+    return fallback;
 }
 
 for (let i = 0; i < TRAFFIC; i++) {
-    const spot = laneSpawn();
+    const spot = roadSpawn(player.x, player.z, 540);
     traffic.push({
-        x: spot.x, z: spot.z, axis: spot.axis, dir: spot.dir, a: spot.a,
-        speed: 10 + Math.random() * 9, knocked: 0, kx: 0, kz: 0,
+        road: spot.road, ri: spot.ri, s: spot.s, dir: spot.dir, lane: spot.lane,
+        x: spot.x, z: spot.z, a: spot.a,
+        speed: 9 + Math.random() * 10, knocked: 0, kx: 0, kz: 0,
         color: CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)],
     });
     trafficBody.setColorAt(i, new THREE.Color(traffic[i].color));
@@ -268,19 +284,19 @@ trafficRoof.instanceColor.needsUpdate = true;
 // ---------------- عربيات واقفة ----------------
 
 const parkedSpots = [];
-for (let n = 0; n < 90; n++) {
-    const i = Math.floor(Math.random() * (BLOCKS + 1));
-    const axis = Math.random() < 0.5 ? 0 : 1;
-    const line = -HALF + i * PITCH;
+for (let attempt = 0; attempt < 900 && parkedSpots.length < 130; attempt++) {
+    const road = ROAD_POOL[Math.floor(Math.random() * ROAD_POOL.length)];
+    const s = Math.random() * road.len;
+    const p = roadPoint(road, s);
     const side = Math.random() < 0.5 ? 1 : -1;
-    const along = (Math.random() * 2 - 1) * (HALF - 40);
-    const offset = side * (ROAD_HALF - 2.4);
-    const x = axis === 0 ? line + offset : along;
-    const z = axis === 0 ? along : line + offset;
-    if (collide(x, z, 3.5)) continue;
-    if (Math.hypot(x - player.x, z - player.z) < 16) continue;
-    parkedSpots.push({ x, z, a: axis === 0 ? (side > 0 ? 0 : Math.PI) : (side > 0 ? Math.PI / 2 : -Math.PI / 2) });
-    city.addCollider(x, z, 2.6, 5, 2);
+    const off = road.width / 2 - 1.5;
+    const x = p.x + Math.cos(p.a) * off * side;
+    const z = p.z - Math.sin(p.a) * off * side;
+    if (Math.hypot(x - player.x, z - player.z) > 620) continue;
+    if (collide(x, z, 3.2)) continue;
+    if (Math.hypot(x - player.x, z - player.z) < 22) continue;
+    parkedSpots.push({ x: x, z: z, a: p.a + (side > 0 ? 0 : Math.PI) });
+    city.addCollider(x, z, 2.4, 4.6);
 }
 const PARKED = parkedSpots.length;
 const parkedBody = dyn(new THREE.InstancedMesh(CAR.body, new THREE.MeshPhongMaterial({ color: 0xffffff, shininess: 55, specular: 0x3a3a3a }), PARKED));
@@ -329,21 +345,21 @@ const pedLegs = dyn(new THREE.InstancedMesh(new THREE.BoxGeometry(0.17, 0.78, 0.
 const PED_COLORS = [0x2f6f8f, 0x8f4f2f, 0x4f6f2f, 0x6f2f4f, 0x3f3f6f, 0x7f5f2f, 0xc7c0b0, 0x8f2f2f];
 const peds = [];
 
-function sidewalkSpot() {
-    const i = Math.floor(Math.random() * BLOCKS);
-    const j = Math.floor(Math.random() * BLOCKS);
-    const center = { x: -HALF + i * PITCH + PITCH / 2, z: -HALF + j * PITCH + PITCH / 2 };
-    const edge = BLOCK_SIZE / 2 - 3;
-    const side = Math.floor(Math.random() * 4);
-    const along = (Math.random() * 2 - 1) * edge;
-    if (side === 0) return { x: center.x + along, z: center.z - edge };
-    if (side === 1) return { x: center.x + along, z: center.z + edge };
-    if (side === 2) return { x: center.x - edge, z: center.z + along };
-    return { x: center.x + edge, z: center.z + along };
+function sidewalkSpot(nearX, nearZ, radius) {
+    for (let tries = 0; tries < 24; tries++) {
+        const road = ROAD_POOL[Math.floor(Math.random() * ROAD_POOL.length)];
+        const p = roadPoint(road, Math.random() * road.len);
+        if (nearX !== undefined && Math.hypot(p.x - nearX, p.z - nearZ) > radius) continue;
+        const side = Math.random() < 0.5 ? 1 : -1;
+        const off = road.width / 2 + 1.2 + Math.random() * 2.4;
+        return { x: p.x + Math.cos(p.a) * off * side, z: p.z - Math.sin(p.a) * off * side };
+    }
+    const p = roadPoint(ROAD_POOL[0], 0);
+    return { x: p.x + 4, z: p.z };
 }
 
 for (let i = 0; i < PEDS; i++) {
-    const spot = sidewalkSpot();
+    const spot = sidewalkSpot(player.x, player.z, 400);
     const angle = Math.random() * Math.PI * 2;
     peds.push({
         x: spot.x, z: spot.z,
@@ -430,8 +446,9 @@ function crime(amount) {
 }
 
 const input = { gas: false, brake: false, left: false, right: false };
+const OUT = 140;
 const blocked = (x, z, r) => {
-    if (Math.abs(x) > HALF + 140 || Math.abs(z) > HALF + 140) return true;
+    if (x < EXTENT.minX - OUT || x > EXTENT.maxX + OUT || z < EXTENT.minZ - OUT || z > EXTENT.maxZ + OUT) return true;
     return collide(x, z, r);
 };
 
@@ -462,10 +479,19 @@ function updatePlayer(dt) {
     player.speed = Math.max(-14, Math.min(MAX_SPEED, player.speed));
 
     const turn = (input.left ? 1 : 0) - (input.right ? 1 : 0);
-    player.steer += (turn - player.steer) * Math.min(1, dt * 8);
+    player.steer += (turn - player.steer) * Math.min(1, dt * 9);
+    const ratio = Math.min(1, Math.abs(player.speed) / MAX_SPEED);
     const grip = Math.min(1, Math.abs(player.speed) / 5);
-    const stability = 1 - 0.42 * Math.min(1, Math.abs(player.speed) / MAX_SPEED);
-    player.a += player.steer * 2.1 * grip * stability * dt * (player.speed < 0 ? -1 : 1);
+    const stability = 1 - 0.3 * ratio;
+    const handbrake = input.brake && Math.abs(player.speed) > 16;
+    const steerRate = handbrake ? 2.9 : 2.2;
+    player.a += player.steer * steerRate * grip * stability * dt * (player.speed < 0 ? -1 : 1);
+
+    const slipTarget = handbrake ? -player.steer * ratio * 0.55 : -player.steer * ratio * 0.12;
+    player.slip += (slipTarget - player.slip) * Math.min(1, dt * (handbrake ? 3.2 : 6));
+    if (Math.abs(player.slip) > 0.22 && Math.abs(player.speed) > 14) {
+        screech(dt);
+    }
 
     const dx = Math.sin(player.a) * player.speed * dt;
     const dz = Math.cos(player.a) * player.speed * dt;
@@ -480,11 +506,11 @@ function updatePlayer(dt) {
         crashSound(Math.abs(player.speed));
     }
 
-    player.x = Math.max(-HALF - 120, Math.min(HALF + 120, player.x));
-    player.z = Math.max(-HALF - 120, Math.min(HALF + 120, player.z));
+    player.x = Math.max(EXTENT.minX - 110, Math.min(EXTENT.maxX + 110, player.x));
+    player.z = Math.max(EXTENT.minZ - 110, Math.min(EXTENT.maxZ + 110, player.z));
 
     playerCar.group.position.set(player.x, 0, player.z);
-    playerCar.group.rotation.y = player.a;
+    playerCar.group.rotation.y = player.a + player.slip;
     playerCar.group.rotation.z = -player.steer * Math.min(0.05, Math.abs(player.speed) / 900);
     player.spin += (player.speed / 0.37) * dt;
     for (let i = 0; i < playerCar.wheels.length; i++) {
@@ -518,8 +544,36 @@ function updateTraffic(dt) {
             item.kz *= 1 - 2 * dt;
             item.a += dt * 2.2;
         } else {
-            item.x += Math.sin(item.a) * item.speed * dt;
-            item.z += Math.cos(item.a) * item.speed * dt;
+            item.s += item.speed * item.dir * dt;
+            if (item.s > item.road.len) {
+                const nxt = nextRoad(item.ri, true);
+                if (nxt) {
+                    item.road = ROADS[nxt.i];
+                    item.ri = nxt.i;
+                    item.s = nxt.atStart ? 1 : ROADS[nxt.i].len - 1;
+                    item.dir = nxt.atStart ? 1 : -1;
+                } else {
+                    item.s = item.road.len - 1;
+                    item.dir = -1;
+                }
+                item.lane = item.road.oneway ? 0 : item.dir * item.road.width * 0.22;
+            } else if (item.s < 0) {
+                const nxt = nextRoad(item.ri, false);
+                if (nxt) {
+                    item.road = ROADS[nxt.i];
+                    item.ri = nxt.i;
+                    item.s = nxt.atStart ? 1 : ROADS[nxt.i].len - 1;
+                    item.dir = nxt.atStart ? 1 : -1;
+                } else {
+                    item.s = 1;
+                    item.dir = 1;
+                }
+                item.lane = item.road.oneway ? 0 : item.dir * item.road.width * 0.22;
+            }
+            const rp = roadPoint(item.road, item.s);
+            item.x = rp.x + Math.cos(rp.a) * item.lane;
+            item.z = rp.z - Math.sin(rp.a) * item.lane;
+            item.a = rp.a + (item.dir > 0 ? 0 : Math.PI);
             const gap = Math.hypot(item.x - player.x, item.z - player.z);
             if (gap < 4.6) {
                 item.knocked = 2.2;
@@ -533,12 +587,15 @@ function updateTraffic(dt) {
                     say('خبطت عربية، خد بالك من الشرطة', 2.2);
                 }
             }
-            if (Math.abs(item.x) > HALF + 30 || Math.abs(item.z) > HALF + 30) {
-                const spot = laneSpawn();
+            if (gap > 720) {
+                const spot = roadSpawn(player.x, player.z, 470);
+                item.road = spot.road;
+                item.ri = spot.ri;
+                item.s = spot.s;
+                item.dir = spot.dir;
+                item.lane = spot.lane;
                 item.x = spot.x;
                 item.z = spot.z;
-                item.axis = spot.axis;
-                item.dir = spot.dir;
                 item.a = spot.a;
             }
         }
@@ -596,6 +653,12 @@ function updatePeds(dt) {
             ped.z = nz;
         }
         const gap = Math.hypot(ped.x - player.x, ped.z - player.z);
+        if (gap > 320) {
+            const spot = sidewalkSpot(player.x, player.z, 260);
+            ped.x = spot.x;
+            ped.z = spot.z;
+            continue;
+        }
         if (gap < 4.4 && ped.panic <= 0) {
             const angle = Math.atan2(ped.z - player.z, ped.x - player.x);
             ped.vx = Math.cos(angle) * 7;
@@ -696,8 +759,9 @@ function bust() {
     state.lastCrime = state.time;
     for (const unit of police) scene.remove(unit.group);
     police.length = 0;
-    player.x = -HALF + 4 * PITCH + 8;
-    player.z = -HALF + 4 * PITCH + 8;
+    player.x = city.spawn.x;
+    player.z = city.spawn.z;
+    player.a = city.spawn.a;
     player.speed = 0;
     say(fine > 0 ? 'اتقبض عليك، غرامة ' + fine + ' جنيه' : 'اتقبض عليك، المرة الجاية خد بالك', 3.2);
     state.nextMission = state.time + 1;
@@ -762,9 +826,23 @@ const camOffset = new THREE.Vector3(0, 7.2, -15.5);
 const camLook = new THREE.Vector3();
 let shake = 0;
 
+let camYaw = 0;
+let camSway = 0;
+
 function updateCamera(dt, snap) {
-    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, player.a, 0));
+    let delta = player.a - camYaw;
+    while (delta > Math.PI) delta -= Math.PI * 2;
+    while (delta < -Math.PI) delta += Math.PI * 2;
+    if (snap) camYaw = player.a;
+    else camYaw += delta * Math.min(1, dt * 3.4);
+    const speedRatio = Math.min(1, Math.abs(player.speed) / MAX_SPEED);
+    const swayTarget = -player.steer * speedRatio * 2.2 - player.slip * 5;
+    camSway += (swayTarget - camSway) * Math.min(1, dt * 3);
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, camYaw, 0));
     camDesired.copy(camOffset).applyQuaternion(q).add(new THREE.Vector3(player.x, 0, player.z));
+    camDesired.x += Math.cos(camYaw) * camSway;
+    camDesired.z += -Math.sin(camYaw) * camSway;
+    camDesired.y -= speedRatio * 0.9;
     if (blocked(camDesired.x, camDesired.z, 1.2)) {
         const carPos = new THREE.Vector3(player.x, 0, player.z);
         const dir = camDesired.clone().sub(carPos);
@@ -788,7 +866,7 @@ function updateCamera(dt, snap) {
     const ratio = Math.abs(player.speed) / MAX_SPEED;
     camera.fov = 63 + ratio * 13;
     camera.updateProjectionMatrix();
-    sun.position.set(player.x + 170, 260, player.z + 120);
+    sun.position.set(player.x + 150, 205, player.z - 135);
     sun.target.position.set(player.x, 0, player.z);
 }
 
@@ -870,66 +948,141 @@ const KIND_COLORS = {
     mall: '#e0b64a',
     park: '#5fbf7a',
     campus: '#6aa8e0',
+    university: '#6aa8e0',
     square: '#d07ab0',
     hospital: '#e06a6a',
     factory: '#b08a5a',
     district: '#9aa4b0',
+    school: '#8fc8a0',
+    mosque: '#9ad0c0',
+    other: '#9aa4b0',
 };
 
-function drawMap(ctx, w, h, detailed) {
-    const pad = detailed ? 26 : 6;
-    const size = Math.min(w, h) - pad * 2;
-    const ox = (w - size) / 2;
-    const oy = (h - size) / 2;
-    const scale = size / CITY;
-    const toX = (x) => ox + (x + HALF) * scale;
-    const toY = (z) => oy + (z + HALF) * scale;
+const MAP_W = 2048;
+let mapCanvas = null;
+let mapScale = 1;
+let mapHeight = 0;
 
-    ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = '#12141a';
-    ctx.fillRect(0, 0, w, h);
-    // البلوكات
-    ctx.fillStyle = '#232833';
-    for (let i = 0; i < BLOCKS; i++) {
-        for (let j = 0; j < BLOCKS; j++) {
-            const x = -HALF + i * PITCH + ROAD_HALF;
-            const z = -HALF + j * PITCH + ROAD_HALF;
-            ctx.fillRect(toX(x), toY(z), BLOCK_SIZE * scale, BLOCK_SIZE * scale);
+function ensureMap() {
+    if (mapCanvas) return;
+    const spanX = EXTENT.maxX - EXTENT.minX;
+    const spanZ = EXTENT.maxZ - EXTENT.minZ;
+    mapScale = MAP_W / spanX;
+    mapHeight = Math.max(4, Math.round(spanZ * mapScale));
+    mapCanvas = document.createElement('canvas');
+    mapCanvas.width = MAP_W;
+    mapCanvas.height = mapHeight;
+    const c = mapCanvas.getContext('2d');
+    c.fillStyle = '#14161c';
+    c.fillRect(0, 0, MAP_W, mapHeight);
+    const mx = (x) => (x - EXTENT.minX) * mapScale;
+    const my = (z) => (z - EXTENT.minZ) * mapScale;
+    const order = ['track', 'service', 'living_street', 'residential', 'unclassified', 'tertiary', 'secondary', 'primary', 'trunk', 'motorway'];
+    const shades = {
+        track: '#2a2d34', service: '#31353d', living_street: '#33373f', residential: '#3a3f48',
+        unclassified: '#3f444d', tertiary: '#4b515b', secondary: '#5a616c',
+        primary: '#6d7480', trunk: '#7b828e', motorway: '#8b929e',
+    };
+    c.lineCap = 'round';
+    c.lineJoin = 'round';
+    for (const cls of order) {
+        c.strokeStyle = shades[cls] || '#3a3f48';
+        for (const road of ROADS) {
+            if (road.cls !== cls) continue;
+            c.lineWidth = Math.max(1, road.width * mapScale * 1.1);
+            c.beginPath();
+            for (let i = 0; i < road.pts.length; i++) {
+                const p = road.pts[i];
+                if (i === 0) c.moveTo(mx(p[0]), my(p[1]));
+                else c.lineTo(mx(p[0]), my(p[1]));
+            }
+            c.stroke();
         }
     }
-    // الشوارع
-    ctx.strokeStyle = '#454c5a';
-    ctx.lineWidth = Math.max(1.5, ROAD_HALF * 2 * scale);
-    ctx.beginPath();
-    for (let i = 0; i <= BLOCKS; i++) {
-        const line = -HALF + i * PITCH;
-        ctx.moveTo(toX(line), toY(-HALF));
-        ctx.lineTo(toX(line), toY(HALF));
-        ctx.moveTo(toX(-HALF), toY(line));
-        ctx.lineTo(toX(HALF), toY(line));
-    }
-    ctx.stroke();
+}
 
-    // الأماكن
+const MINI_SPAN = 720;
+
+function drawMinimap() {
+    ensureMap();
+    const ctx = miniEl.getContext('2d');
+    const w = miniEl.width;
+    const h = miniEl.height;
+    const spanPx = MINI_SPAN * mapScale;
+    const sx = (player.x - EXTENT.minX) * mapScale - spanPx / 2;
+    const sy = (player.z - EXTENT.minZ) * mapScale - spanPx / 2;
+    ctx.fillStyle = '#0f1116';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(mapCanvas, sx, sy, spanPx, spanPx, 0, 0, w, h);
+    const toX = (x) => (x - (player.x - MINI_SPAN / 2)) / MINI_SPAN * w;
+    const toY = (z) => (z - (player.z - MINI_SPAN / 2)) / MINI_SPAN * h;
+    const mission = state.mission;
+    if (mission && state.nextMission === 0) {
+        const target = mission.phase === 'pickup' ? mission.from : mission.to;
+        ctx.strokeStyle = mission.phase === 'pickup' ? '#39c98a' : '#ff5a5a';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(toX(target.x), toY(target.z), 7, 0, Math.PI * 2);
+        ctx.stroke();
+    }
+    for (const unit of police) {
+        ctx.fillStyle = '#5aa0ff';
+        ctx.beginPath();
+        ctx.arc(toX(unit.x), toY(unit.z), 3, 0, Math.PI * 2);
+        ctx.fill();
+    }
+    ctx.save();
+    ctx.translate(w / 2, h / 2);
+    ctx.rotate(-player.a + Math.PI);
+    ctx.fillStyle = '#7cf0b8';
+    ctx.beginPath();
+    ctx.moveTo(0, -9);
+    ctx.lineTo(6.5, 7);
+    ctx.lineTo(-6.5, 7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+}
+
+function drawBigMap() {
+    ensureMap();
+    bigMapEl.width = Math.floor(window.innerWidth * Math.min(2, window.devicePixelRatio || 1));
+    bigMapEl.height = Math.floor(window.innerHeight * Math.min(2, window.devicePixelRatio || 1));
+    const ctx = bigMapEl.getContext('2d');
+    const w = bigMapEl.width;
+    const h = bigMapEl.height;
+    const pad = 30;
+    const spanX = EXTENT.maxX - EXTENT.minX;
+    const spanZ = EXTENT.maxZ - EXTENT.minZ;
+    const scale = Math.min((w - pad * 2) / spanX, (h - pad * 2) / spanZ);
+    const ox = (w - spanX * scale) / 2;
+    const oy = (h - spanZ * scale) / 2;
+    const toX = (x) => ox + (x - EXTENT.minX) * scale;
+    const toY = (z) => oy + (z - EXTENT.minZ) * scale;
+
+    ctx.fillStyle = '#0f1116';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(mapCanvas, ox, oy, spanX * scale, spanZ * scale);
+
     const placed = [];
     const ordered = city.landmarks.slice().sort((a, b) => a.z - b.z);
-    ctx.font = '600 13px system-ui, sans-serif';
+    const fontPx = Math.max(13, Math.round(w / 62));
+    ctx.font = '600 ' + fontPx + 'px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.direction = 'rtl';
     for (const spot of ordered) {
-        ctx.fillStyle = KIND_COLORS[spot.kind] || '#cccccc';
-        const r = detailed ? 6 : 3;
         const cx = toX(spot.x);
         const cy = toY(spot.z);
+        if (cx < 0 || cx > w || cy < 0 || cy > h) continue;
+        ctx.fillStyle = KIND_COLORS[spot.kind] || '#cccccc';
         ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        ctx.arc(cx, cy, 5, 0, Math.PI * 2);
         ctx.fill();
-        if (!detailed) continue;
-        const textWidth = ctx.measureText(spot.name).width + 10;
-        const offsets = [[0, -16], [0, 24], [-textWidth / 2 - 10, 0], [textWidth / 2 + 10, 0], [0, -34], [0, 42], [0, -52]];
+        const textWidth = ctx.measureText(spot.name).width + 12;
+        const offsets = [[0, -16], [0, 26], [-textWidth / 2 - 12, 0], [textWidth / 2 + 12, 0], [0, -36], [0, 46]];
         let rect = null;
         for (const offset of offsets) {
-            const candidate = { x: cx + offset[0] - textWidth / 2, y: cy + offset[1] - 11, w: textWidth, h: 17 };
+            const candidate = { x: cx + offset[0] - textWidth / 2, y: cy + offset[1] - fontPx, w: textWidth, h: fontPx + 8 };
             const clash = placed.some((p) => !(candidate.x > p.x + p.w || candidate.x + candidate.w < p.x || candidate.y > p.y + p.h || candidate.y + candidate.h < p.y));
             if (!clash) {
                 rect = candidate;
@@ -938,59 +1091,40 @@ function drawMap(ctx, w, h, detailed) {
         }
         if (!rect) continue;
         placed.push(rect);
-        ctx.fillStyle = 'rgba(10,12,16,0.78)';
+        ctx.fillStyle = 'rgba(10,12,16,0.8)';
         ctx.beginPath();
         ctx.roundRect(rect.x, rect.y, rect.w, rect.h, 6);
         ctx.fill();
         ctx.fillStyle = '#eceae4';
-        ctx.fillText(spot.name, rect.x + rect.w / 2, rect.y + 13);
+        ctx.fillText(spot.name, rect.x + rect.w / 2, rect.y + fontPx + 1);
     }
 
-    // الهدف
     const mission = state.mission;
     if (mission && state.nextMission === 0) {
         const target = mission.phase === 'pickup' ? mission.from : mission.to;
         ctx.strokeStyle = mission.phase === 'pickup' ? '#39c98a' : '#ff5a5a';
-        ctx.lineWidth = detailed ? 3 : 2;
+        ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.arc(toX(target.x), toY(target.z), detailed ? 11 : 6, 0, Math.PI * 2);
+        ctx.arc(toX(target.x), toY(target.z), 12, 0, Math.PI * 2);
         ctx.stroke();
     }
-
-    // الشرطة
     for (const unit of police) {
         ctx.fillStyle = '#5aa0ff';
         ctx.beginPath();
-        ctx.arc(toX(unit.x), toY(unit.z), detailed ? 5 : 2.5, 0, Math.PI * 2);
+        ctx.arc(toX(unit.x), toY(unit.z), 5, 0, Math.PI * 2);
         ctx.fill();
     }
-
-    // اللاعب
-    const px = toX(player.x);
-    const py = toY(player.z);
     ctx.save();
-    ctx.translate(px, py);
+    ctx.translate(toX(player.x), toY(player.z));
     ctx.rotate(-player.a + Math.PI);
     ctx.fillStyle = '#7cf0b8';
     ctx.beginPath();
-    ctx.moveTo(0, -(detailed ? 11 : 6));
-    ctx.lineTo(detailed ? 8 : 4.5, detailed ? 9 : 5);
-    ctx.lineTo(-(detailed ? 8 : 4.5), detailed ? 9 : 5);
+    ctx.moveTo(0, -12);
+    ctx.lineTo(8, 9);
+    ctx.lineTo(-8, 9);
     ctx.closePath();
     ctx.fill();
     ctx.restore();
-}
-
-function drawMinimap() {
-    const ctx = miniEl.getContext('2d');
-    drawMap(ctx, miniEl.width, miniEl.height, false);
-}
-
-function drawBigMap() {
-    bigMapEl.width = Math.floor(window.innerWidth * Math.min(2, window.devicePixelRatio || 1));
-    bigMapEl.height = Math.floor(window.innerHeight * Math.min(2, window.devicePixelRatio || 1));
-    const ctx = bigMapEl.getContext('2d');
-    drawMap(ctx, bigMapEl.width, bigMapEl.height, true);
 }
 
 // ---------------- الصوت ----------------
@@ -1065,6 +1199,32 @@ function crashSound(strength) {
     src.stop(ctx.currentTime + 0.36);
 }
 
+let screechCooldown = 0;
+
+function screech(dt) {
+    if (screechCooldown > 0) {
+        screechCooldown -= dt;
+        return;
+    }
+    screechCooldown = 0.28;
+    if (!audio.ctx || !audio.enabled || !audio.noiseBuffer) return;
+    const ctx = audio.ctx;
+    const src = ctx.createBufferSource();
+    src.buffer = audio.noiseBuffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = 2400;
+    filter.Q.value = 6;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.06, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.0008, ctx.currentTime + 0.26);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.start();
+    src.stop(ctx.currentTime + 0.28);
+}
+
 function chime(freq) {
     if (!audio.ctx || !audio.enabled) return;
     const ctx = audio.ctx;
@@ -1081,6 +1241,43 @@ function chime(freq) {
         osc.start(ctx.currentTime + i * 0.09);
         osc.stop(ctx.currentTime + i * 0.09 + 0.32);
     }
+}
+
+// ---------------- إعدادات الجرافيكس ----------------
+
+const qualityEl = document.getElementById('qualityBtn');
+const QUALITY = ['high', 'mid', 'low'];
+const QUALITY_LABEL = { high: 'جرافيكس: عالي', mid: 'جرافيكس: متوسط', low: 'جرافيكس: خفيف' };
+let quality = 'high';
+try {
+    const saved = localStorage.getItem('oct-quality');
+    if (QUALITY.indexOf(saved) >= 0) quality = saved;
+} catch (error) { /* ignore */ }
+
+function applyQuality() {
+    const low = quality === 'low';
+    const high = quality === 'high';
+    city.setQuality(quality);
+    sun.castShadow = high;
+    scene.fog.near = low ? 90 : high ? 340 : 200;
+    scene.fog.far = low ? 520 : high ? 1700 : 1000;
+    renderer.setPixelRatio(low ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    pedTorso.count = low ? 40 : high ? PEDS : 110;
+    pedHead.count = pedTorso.count;
+    pedLegs.count = pedTorso.count * 2;
+    if (qualityEl) qualityEl.textContent = QUALITY_LABEL[quality];
+    try { localStorage.setItem('oct-quality', quality); } catch (error) { /* ignore */ }
+}
+
+applyQuality();
+
+if (qualityEl) {
+    qualityEl.addEventListener('click', () => {
+        quality = QUALITY[(QUALITY.indexOf(quality) + 1) % QUALITY.length];
+        applyQuality();
+        say(QUALITY_LABEL[quality], 1.6);
+    });
 }
 
 // ---------------- الإدخال ----------------
@@ -1185,6 +1382,7 @@ function frame() {
         updatePeds(dt);
         updatePolice(dt);
         updateMission(dt);
+        city.updateTiles(player.x, player.z);
         if (state.wanted > 0 && state.time - state.lastCrime > 24) {
             state.wanted -= 1;
             state.lastCrime = state.time;
@@ -1208,4 +1406,4 @@ function frame() {
 }
 requestAnimationFrame(frame);
 
-window.__game = { state, player, input, police, traffic, peds, city, camera, renderer, scene, THREE, drawBigMap, mapOverlay };
+window.__game = { state, player, input, police, traffic, peds, city, camera, renderer, scene, THREE, drawBigMap, mapOverlay, applyQuality, setQuality: (q) => { quality = q; applyQuality(); } };
