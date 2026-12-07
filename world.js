@@ -1,30 +1,268 @@
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js';
+import { DATA } from './citydata.js';
 
-export const TILE = 8;
-export const BLOCK = 24;
-export const ROAD = 4;
-export const BLOCKS = 9;
-export const PITCH = BLOCK * TILE;
-export const CITY = BLOCKS * PITCH;
-export const HALF = CITY / 2;
-export const ROAD_HALF = (ROAD * TILE) / 2;
-export const BLOCK_SIZE = PITCH - ROAD * TILE;
+// ---------------------------------------------------------------------------
+// مدينة 6 أكتوبر: الشوارع والمباني والأماكن مبنية من بيانات OpenStreetMap
+// (c) OpenStreetMap contributors - ODbL
+// ---------------------------------------------------------------------------
 
-export const LANDMARKS = [
-    { name: 'مول العرب', i: 2, j: 2, kind: 'mall' },
-    { name: 'مول مصر', i: 5, j: 2, kind: 'mall' },
-    { name: 'دريم لاند', i: 2, j: 6, kind: 'park' },
-    { name: 'جامعة 6 أكتوبر', i: 4, j: 4, kind: 'campus' },
-    { name: 'ميدان الحصري', i: 5, j: 3, kind: 'square' },
-    { name: 'الحي المتميز', i: 7, j: 2, kind: 'district' },
-    { name: 'مستشفى أكتوبر', i: 2, j: 4, kind: 'hospital' },
-    { name: 'بيت الوطن', i: 7, j: 6, kind: 'district' },
-    { name: 'المنطقة الصناعية', i: 5, j: 8, kind: 'factory' },
-    { name: 'الحي الأول', i: 1, j: 4, kind: 'district' },
-];
+export const ROADS = [];
+export const BUILDINGS = [];
+export const PLACES = [];
+export const NAMES = DATA.names;
+export const CLASSES = DATA.cls;
 
-export function blockCenter(i, j) {
-    return { x: -HALF + i * PITCH + PITCH / 2, z: -HALF + j * PITCH + PITCH / 2 };
+const EXT = { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
+
+function ptsFrom(row, start) {
+    const pts = [[row[start] / 10, row[start + 1] / 10]];
+    for (let i = start + 2; i < row.length; i += 2) {
+        const prev = pts[pts.length - 1];
+        pts.push([prev[0] + row[i] / 10, prev[1] + row[i + 1] / 10]);
+    }
+    return pts;
+}
+
+function grow(pts) {
+    for (const p of pts) {
+        if (p[0] < EXT.minX) EXT.minX = p[0];
+        if (p[0] > EXT.maxX) EXT.maxX = p[0];
+        if (p[1] < EXT.minZ) EXT.minZ = p[1];
+        if (p[1] > EXT.maxZ) EXT.maxZ = p[1];
+    }
+}
+
+for (let i = 0; i < DATA.roads.length; i++) {
+    const row = DATA.roads[i];
+    const pts = ptsFrom(row, 5);
+    if (pts.length < 2) continue;
+    const cum = [0];
+    for (let k = 1; k < pts.length; k++) {
+        cum.push(cum[k - 1] + Math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]));
+    }
+    const cls = CLASSES[row[1]] || 'unclassified';
+    ROADS.push({
+        i: i,
+        name: NAMES[row[0]] || '',
+        cls: cls,
+        lanes: row[2],
+        oneway: !!row[3],
+        width: row[4] / 10,
+        pts: pts,
+        cum: cum,
+        len: cum[cum.length - 1],
+    });
+    grow(pts);
+}
+
+for (let i = 0; i < DATA.bld.length; i++) {
+    const row = DATA.bld[i];
+    const pts = ptsFrom(row, 3);
+    if (pts.length < 3) continue;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const p of pts) {
+        if (p[0] < minX) minX = p[0];
+        if (p[0] > maxX) maxX = p[0];
+        if (p[1] < minZ) minZ = p[1];
+        if (p[1] > maxZ) maxZ = p[1];
+    }
+    BUILDINGS.push({
+        h: row[0] / 10,
+        kind: DATA.kinds[row[1]] || 'yes',
+        tint: row[2],
+        pts: pts,
+        minX: minX, maxX: maxX, minZ: minZ, maxZ: maxZ,
+        cx: (minX + maxX) / 2,
+        cz: (minZ + maxZ) / 2,
+    });
+    grow(pts);
+}
+
+for (const row of DATA.places) {
+    const p = [row[2] / 10, row[3] / 10];
+    PLACES.push({ name: NAMES[row[0]] || '', kind: DATA.pkinds[row[1]] || 'other', x: p[0], z: p[1] });
+    grow([p]);
+}
+
+export const EXTENT = EXT;
+export const HALF = Math.max(EXT.maxX - EXT.minX, EXT.maxZ - EXT.minZ) / 2;
+export const CITY = HALF * 2;
+export const CENTER = { x: (EXT.minX + EXT.maxX) / 2, z: (EXT.minZ + EXT.maxZ) / 2 };
+export const ROAD_HALF = 7;
+export const AREA_KM2 = ((EXT.maxX - EXT.minX) / 1000) * ((EXT.maxZ - EXT.minZ) / 1000);
+
+// ---------------- عُقد الشوارع (لتقاطعات المرور) ----------------
+
+const nodes = new Map();
+const nodeKey = (x, z) => Math.round(x) + ',' + Math.round(z);
+
+ROADS.forEach((road, index) => {
+    const first = road.pts[0];
+    const last = road.pts[road.pts.length - 1];
+    for (const [p, end] of [[first, 0], [last, 1]]) {
+        const key = nodeKey(p[0], p[1]);
+        let list = nodes.get(key);
+        if (!list) {
+            list = [];
+            nodes.set(key, list);
+        }
+        list.push({ i: index, end: end });
+    }
+});
+
+export function nextRoad(index, atEnd) {
+    const road = ROADS[index];
+    const p = atEnd ? road.pts[road.pts.length - 1] : road.pts[0];
+    const list = nodes.get(nodeKey(p[0], p[1]));
+    if (!list || list.length < 2) return null;
+    const options = [];
+    for (const item of list) {
+        if (item.i === index) continue;
+        const other = ROADS[item.i];
+        if (!other || other.len < 8) continue;
+        options.push({ i: item.i, atStart: item.end === 0 });
+    }
+    if (!options.length) return null;
+    return options[Math.floor(Math.random() * options.length)];
+}
+
+export function roadPoint(road, s) {
+    const cum = road.cum;
+    if (s <= 0) s = 0;
+    if (s >= road.len) s = road.len;
+    let lo = 0, hi = cum.length - 1;
+    while (lo + 1 < hi) {
+        const mid = (lo + hi) >> 1;
+        if (cum[mid] <= s) lo = mid;
+        else hi = mid;
+    }
+    const a = road.pts[lo];
+    const b = road.pts[hi];
+    const span = cum[hi] - cum[lo] || 1;
+    const t = (s - cum[lo]) / span;
+    const x = a[0] + (b[0] - a[0]) * t;
+    const z = a[1] + (b[1] - a[1]) * t;
+    const angle = Math.atan2(b[0] - a[0], b[1] - a[1]);
+    return { x: x, z: z, a: angle };
+}
+
+// ---------------- أرضية المدينة ----------------
+
+function urbanGroundTexture() {
+    return canvasTexture(512, 512, (ctx, S) => {
+        ctx.fillStyle = '#b9a684';
+        ctx.fillRect(0, 0, S, S);
+        for (let i = 0; i < 900; i++) {
+            const r = 4 + Math.random() * 26;
+            const g = ctx.createRadialGradient(Math.random() * S, Math.random() * S, 1, Math.random() * S, Math.random() * S, r);
+            g.addColorStop(0, Math.random() < 0.5 ? 'rgba(160,142,110,0.18)' : 'rgba(206,192,166,0.16)');
+            g.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = g;
+            ctx.fillRect(0, 0, S, S);
+        }
+        noise(ctx, S, '#b9a684', 9000, 0.12);
+        // عشب جاف خفيف
+        for (let i = 0; i < 700; i++) {
+            ctx.fillStyle = Math.random() < 0.5 ? 'rgba(120,124,78,0.20)' : 'rgba(96,110,72,0.16)';
+            ctx.fillRect(Math.random() * S, Math.random() * S, 2 + Math.random() * 5, 1 + Math.random() * 3);
+        }
+    });
+}
+
+// ---------------- أسفلت بعلامات حارات ----------------
+
+function roadSurfaceTexture(lanes, oneway) {
+    return canvasTexture(128, 256, (ctx, S, H) => {
+        ctx.fillStyle = '#44444b';
+        ctx.fillRect(0, 0, S, H);
+        noise(ctx, S, '#44444b', 5200, 0.16);
+        for (let i = 0; i < 14; i++) {
+            const x = Math.random() * S;
+            const y = Math.random() * H;
+            const r = 6 + Math.random() * 26;
+            const grad = ctx.createRadialGradient(x, y, 1, x, y, r);
+            grad.addColorStop(0, Math.random() < 0.6 ? 'rgba(18,18,22,0.30)' : 'rgba(130,128,120,0.14)');
+            grad.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, S, H);
+        }
+        // خطوط الحدود
+        ctx.fillStyle = 'rgba(232,228,214,0.82)';
+        ctx.fillRect(4, 0, 3, H);
+        ctx.fillRect(S - 7, 0, 3, H);
+        // خطوط الحارات
+        const dash = (x, w, color) => {
+            ctx.fillStyle = color;
+            for (let y = 0; y < H; y += 64) ctx.fillRect(x, y, w, 38);
+        };
+        const total = Math.max(1, lanes);
+        if (oneway) {
+            for (let i = 1; i < total; i++) {
+                dash(Math.round((S * i) / total) - 1, 3, 'rgba(236,232,220,0.7)');
+            }
+        } else {
+            // خطين أصفر في النص
+            ctx.fillStyle = 'rgba(226,190,84,0.85)';
+            ctx.fillRect(S / 2 - 5, 0, 3, H);
+            ctx.fillRect(S / 2 + 2, 0, 3, H);
+            const perSide = Math.max(1, Math.round(total / 2));
+            for (let i = 1; i < perSide; i++) {
+                const off = (S / 2) * (i / perSide);
+                dash(Math.round(S / 2 - off) - 1, 3, 'rgba(236,232,220,0.62)');
+                dash(Math.round(S / 2 + off) - 1, 3, 'rgba(236,232,220,0.62)');
+            }
+        }
+    });
+}
+
+// ---------------- واجهة المباني ----------------
+
+function buildingTexture() {
+    return canvasTexture(512, 512, (ctx, S) => {
+        ctx.fillStyle = '#d9d1c4';
+        ctx.fillRect(0, 0, S, S);
+        noise(ctx, S, '#d9d1c4', 5000, 0.08);
+        const floors = 4;
+        const cols = 4;
+        const fh = S / floors;
+        const cw = S / cols;
+        for (let f = 0; f < floors; f++) {
+            // بلاطة الدور
+            ctx.fillStyle = 'rgba(150,140,124,0.35)';
+            ctx.fillRect(0, f * fh, S, 3);
+            for (let c = 0; c < cols; c++) {
+                const x = c * cw + cw * 0.22;
+                const y = f * fh + fh * 0.22;
+                const w = cw * 0.56;
+                const h = fh * 0.46;
+                // إطار
+                ctx.fillStyle = 'rgba(120,112,100,0.55)';
+                ctx.fillRect(x - 4, y - 4, w + 8, h + 8);
+                // زجاج
+                const g = ctx.createLinearGradient(x, y, x + w, y + h);
+                g.addColorStop(0, '#3b4a56');
+                g.addColorStop(0.45, '#6f8ea4');
+                g.addColorStop(1, '#2c3742');
+                ctx.fillStyle = g;
+                ctx.fillRect(x, y, w, h);
+                // انعكاس
+                ctx.fillStyle = 'rgba(255,255,255,0.14)';
+                ctx.beginPath();
+                ctx.moveTo(x, y + h);
+                ctx.lineTo(x + w * 0.5, y);
+                ctx.lineTo(x + w * 0.72, y);
+                ctx.lineTo(x + w * 0.2, y + h);
+                ctx.closePath();
+                ctx.fill();
+                // بلكونة
+                ctx.fillStyle = 'rgba(158,148,132,0.75)';
+                ctx.fillRect(x - 6, y + h + 3, w + 12, 5);
+            }
+        }
+        // ركن عادي (بيستخدم لأسطح المباني)
+        ctx.fillStyle = '#8f8a80';
+        ctx.fillRect(0, 0, 22, 22);
+    });
 }
 
 const SHOPS = ['سوبر ماركت', 'كافيه', 'صيدلية', 'مخبز', 'كشري', 'فراخ', 'موبايلات', 'حلاق', 'بقالة', 'عصير', 'بيتزا', 'مطعم', 'حلويات', 'أدوات منزلية'];
@@ -450,37 +688,225 @@ export function makeLabel(text, color) {
     return sprite;
 }
 
-// ---------------- بناء المدينة ----------------
+
+// ---------------- بناء المشهد ----------------
+
+function makeAcc() {
+    return { pos: [], nor: [], uv: [], col: [], idx: [] };
+}
+
+function accGeometry(acc, withColor) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(acc.pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(acc.nor, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(acc.uv, 2));
+    if (withColor) geo.setAttribute('color', new THREE.Float32BufferAttribute(acc.col, 3));
+    geo.setIndex(acc.idx);
+    geo.computeBoundingSphere();
+    return geo;
+}
+
+function roadNormals(pts) {
+    const n = pts.length;
+    const out = [];
+    for (let i = 0; i < n; i++) {
+        let dx = 0, dz = 0;
+        if (i > 0) {
+            dx += pts[i][0] - pts[i - 1][0];
+            dz += pts[i][1] - pts[i - 1][1];
+        }
+        if (i < n - 1) {
+            dx += pts[i + 1][0] - pts[i][0];
+            dz += pts[i + 1][1] - pts[i][1];
+        }
+        const len = Math.hypot(dx, dz) || 1;
+        out.push([-dz / len, dx / len]);
+    }
+    return out;
+}
+
+function pushRibbon(acc, pts, cum, offset, halfWidth, y, vScale) {
+    const normals = roadNormals(pts);
+    const n = pts.length;
+    const base = acc.pos.length / 3;
+    for (let i = 0; i < n; i++) {
+        const nx = normals[i][0] * offset;
+        const nz = normals[i][1] * offset;
+        const lx = pts[i][0] + normals[i][0] * halfWidth + nx;
+        const lz = pts[i][1] + normals[i][1] * halfWidth + nz;
+        const rx = pts[i][0] - normals[i][0] * halfWidth + nx;
+        const rz = pts[i][1] - normals[i][1] * halfWidth + nz;
+        acc.pos.push(lx, y, lz, rx, y, rz);
+        acc.nor.push(0, 1, 0, 0, 1, 0);
+        const v = cum[i] / vScale;
+        acc.uv.push(0, v, 1, v);
+    }
+    for (let i = 0; i < n - 1; i++) {
+        const a = base + i * 2;
+        acc.idx.push(a, a + 1, a + 3, a, a + 3, a + 2);
+    }
+}
+
+const TINTS = [
+    [1.0, 0.97, 0.92],
+    [0.93, 0.88, 0.8],
+    [0.86, 0.82, 0.78],
+    [0.9, 0.85, 0.72],
+    [0.8, 0.8, 0.83],
+    [0.95, 0.9, 0.86],
+];
+
+function pushPrism(acc, poly, height, tint, uvU, uvV) {
+    let area = 0;
+    for (let i = 0; i < poly.length; i++) {
+        const a = poly[i];
+        const b = poly[(i + 1) % poly.length];
+        area += a[0] * b[1] - b[0] * a[1];
+    }
+    const pts = area < 0 ? poly.slice().reverse() : poly;
+    const color = TINTS[tint % TINTS.length];
+    for (let i = 0; i < pts.length; i++) {
+        const p0 = pts[i];
+        const p1 = pts[(i + 1) % pts.length];
+        const dx = p1[0] - p0[0];
+        const dz = p1[1] - p0[1];
+        const w = Math.hypot(dx, dz);
+        if (w < 0.4) continue;
+        const nx = dz / w;
+        const nz = -dx / w;
+        const base = acc.pos.length / 3;
+        // A=p0b, D=p0t, C=p1t, B=p1b  (winding gives outward normals)
+        acc.pos.push(p0[0], 0, p0[1], p0[0], height, p0[1], p1[0], height, p1[1], p1[0], 0, p1[1]);
+        acc.nor.push(nx, 0, nz, nx, 0, nz, nx, 0, nz, nx, 0, nz);
+        const u0 = 0.05;
+        const u1 = 0.05 + w / 12.8;
+        const v1 = 0.05 + height / 12.8;
+        acc.uv.push(u0, 0.05, u0, v1, u1, v1, u1, 0.05);
+        for (let k = 0; k < 4; k++) acc.col.push(color[0], color[1], color[2]);
+        acc.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    }
+    // السطح
+    let cx = 0, cz = 0;
+    for (const p of pts) {
+        cx += p[0];
+        cz += p[1];
+    }
+    cx /= pts.length;
+    cz /= pts.length;
+    const roofBase = acc.pos.length / 3;
+    for (let i = 0; i < pts.length; i++) {
+        const p0 = pts[i];
+        const p1 = pts[(i + 1) % pts.length];
+        const base = acc.pos.length / 3;
+        acc.pos.push(cx, height, cz, p0[0], height, p0[1], p1[0], height, p1[1]);
+        acc.nor.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
+        // الركن الفاضي في التكستشر بيستخدم للأسطح
+        acc.uv.push(0.02, 0.02, 0.02, 0.02, 0.02, 0.02);
+        const shade = 0.72 + (tint % 3) * 0.06;
+        for (let k = 0; k < 3; k++) acc.col.push(color[0] * shade, color[1] * shade, color[2] * shade);
+        acc.idx.push(base, base + 2, base + 1);
+    }
+}
+
+// ---------------- لافتات أسماء الشوارع ----------------
+
+function signAtlas(names) {
+    const cellW = 256, cellH = 64, cols = 8, rows = Math.max(1, Math.ceil(names.length / cols));
+    const height = Math.min(2048, rows * cellH);
+    const canvas = canvas2d(cellW * cols, height);
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const uv = new Map();
+    names.forEach((name, index) => {
+        const cx = (index % cols) * cellW;
+        const cy = Math.floor(index / cols) * cellH;
+        ctx.fillStyle = '#12503a';
+        ctx.fillRect(cx + 2, cy + 2, cellW - 4, cellH - 4);
+        ctx.strokeStyle = '#e8e4d6';
+        ctx.lineWidth = 3;
+        ctx.strokeRect(cx + 6, cy + 6, cellW - 12, cellH - 12);
+        ctx.fillStyle = '#f6f3e8';
+        ctx.font = '700 34px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.direction = 'rtl';
+        ctx.fillText(name, cx + cellW / 2, cy + cellH / 2 + 1, cellW - 26);
+        uv.set(name, {
+            u0: cx / canvas.width,
+            u1: (cx + cellW) / canvas.width,
+            v0: 1 - (cy + cellH) / canvas.height,
+            v1: 1 - cy / canvas.height,
+        });
+    });
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = 4;
+    return { texture: texture, uv: uv };
+}
 
 export function buildCity(scene, textures) {
     const group = new THREE.Group();
     scene.add(group);
 
-    const boxes = [];
-    const grid = new Map();
-    const CELL = 48;
+    // ---------------- التصادم ----------------
 
-    const register = (box) => {
-        boxes.push(box);
-        const cx0 = Math.floor(box.minX / CELL);
-        const cx1 = Math.floor(box.maxX / CELL);
-        const cz0 = Math.floor(box.minZ / CELL);
-        const cz1 = Math.floor(box.maxZ / CELL);
-        for (let cx = cx0; cx <= cx1; cx++) {
-            for (let cz = cz0; cz <= cz1; cz++) {
-                const key = cx + ',' + cz;
-                let arr = grid.get(key);
-                if (!arr) {
-                    arr = [];
-                    grid.set(key, arr);
-                }
-                arr.push(box);
+    const CELL = 64;
+    const boxGrid = new Map();
+    const polyGrid = new Map();
+    const cellKey = (cx, cz) => cx + ',' + cz;
+    const pushCell = (grid, cx, cz, item) => {
+        const key = cellKey(cx, cz);
+        let arr = grid.get(key);
+        if (!arr) {
+            arr = [];
+            grid.set(key, arr);
+        }
+        arr.push(item);
+    };
+    const addCollider = (x, z, w, d) => {
+        const box = { minX: x - w / 2, maxX: x + w / 2, minZ: z - d / 2, maxZ: z + d / 2 };
+        for (let cx = Math.floor(box.minX / CELL); cx <= Math.floor(box.maxX / CELL); cx++) {
+            for (let cz = Math.floor(box.minZ / CELL); cz <= Math.floor(box.maxZ / CELL); cz++) {
+                pushCell(boxGrid, cx, cz, box);
             }
         }
     };
 
-    const addCollider = (x, z, w, d, height) => {
-        register({ minX: x - w / 2, maxX: x + w / 2, minZ: z - d / 2, maxZ: z + d / 2, height: height || 12 });
+    for (const b of BUILDINGS) {
+        b.minX -= 0.2;
+        b.maxX += 0.2;
+        b.minZ -= 0.2;
+        b.maxZ += 0.2;
+        for (let cx = Math.floor(b.minX / CELL); cx <= Math.floor(b.maxX / CELL); cx++) {
+            for (let cz = Math.floor(b.minZ / CELL); cz <= Math.floor(b.maxZ / CELL); cz++) {
+                pushCell(polyGrid, cx, cz, b);
+            }
+        }
+    }
+
+    const pointInPoly = (pts, x, z) => {
+        let inside = false;
+        for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+            const xi = pts[i][0], zi = pts[i][1], xj = pts[j][0], zj = pts[j][1];
+            if (((zi > z) !== (zj > z)) && (x < ((xj - xi) * (z - zi)) / (zj - zi) + xi)) inside = !inside;
+        }
+        return inside;
+    };
+
+    const distToPoly = (pts, x, z) => {
+        let best = Infinity;
+        for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+            const ax = pts[j][0], az = pts[j][1], bx = pts[i][0], bz = pts[i][1];
+            const dx = bx - ax, dz = bz - az;
+            const l2 = dx * dx + dz * dz || 1;
+            let t = ((x - ax) * dx + (z - az) * dz) / l2;
+            t = t < 0 ? 0 : t > 1 ? 1 : t;
+            const px = ax + dx * t;
+            const pz = az + dz * t;
+            const d = Math.hypot(x - px, z - pz);
+            if (d < best) best = d;
+        }
+        return best;
     };
 
     const collide = (x, z, r) => {
@@ -490,576 +916,470 @@ export function buildCity(scene, textures) {
         const cz1 = Math.floor((z + r) / CELL);
         for (let cx = cx0; cx <= cx1; cx++) {
             for (let cz = cz0; cz <= cz1; cz++) {
-                const arr = grid.get(cx + ',' + cz);
-                if (!arr) continue;
-                for (let i = 0; i < arr.length; i++) {
-                    const b = arr[i];
-                    if (x + r > b.minX && x - r < b.maxX && z + r > b.minZ && z - r < b.maxZ) return true;
+                const key = cellKey(cx, cz);
+                const polys = polyGrid.get(key);
+                if (polys) {
+                    for (let i = 0; i < polys.length; i++) {
+                        const b = polys[i];
+                        if (x + r < b.minX || x - r > b.maxX || z + r < b.minZ || z - r > b.maxZ) continue;
+                        if (pointInPoly(b.pts, x, z)) return true;
+                        if (distToPoly(b.pts, x, z) < r) return true;
+                    }
+                }
+                const boxes = boxGrid.get(key);
+                if (boxes) {
+                    for (let i = 0; i < boxes.length; i++) {
+                        const b = boxes[i];
+                        if (x + r > b.minX && x - r < b.maxX && z + r > b.minZ && z - r < b.maxZ) return true;
+                    }
                 }
             }
         }
         return false;
     };
 
-    const batches = new Map();
-    const addGeo = (key, geo) => {
-        let arr = batches.get(key);
-        if (!arr) {
-            arr = [];
-            batches.set(key, arr);
-        }
-        arr.push(geo);
-    };
-    const addBox = (key, x, y, z, w, h, d, opt) => {
-        const geo = boxGeo(w, h, d, opt);
-        geo.translate(x, y + h / 2, z);
-        addGeo(key, geo);
-    };
+    // ---------------- الأرض ----------------
 
-    const wallDefs = [
-        { key: 'wallA', tex: textures.facadeA, color: 0xffffff },
-        { key: 'wallA2', tex: textures.facadeA2, color: 0xffffff },
-        { key: 'wallB', tex: textures.facadeB, color: 0xffffff },
-        { key: 'wallC', tex: textures.facadeC, color: 0xffffff },
-        { key: 'wallD', tex: textures.facadeD, color: 0xffffff },
-        { key: 'wallA3', tex: textures.facadeA, color: 0xd6cec4 },
-    ];
-    const materials = new Map();
-    for (const def of wallDefs) {
-        materials.set(def.key, new THREE.MeshLambertMaterial({ map: def.tex, color: def.color }));
+    const gSpanX = (EXTENT.maxX - EXTENT.minX) * 1.14;
+    const gSpanZ = (EXTENT.maxZ - EXTENT.minZ) * 1.14;
+    const gW = 2048;
+    const gScale = gW / gSpanX;
+    const gH = Math.max(8, Math.round(gSpanZ * gScale));
+    const groundCanvas = canvas2d(gW, gH);
+    const gctx = groundCanvas.getContext('2d');
+    const gx = (x) => (x - EXTENT.minX + (gSpanX - (EXTENT.maxX - EXTENT.minX)) / 2) * gScale;
+    const gz = (z) => (z - EXTENT.minZ + (gSpanZ - (EXTENT.maxZ - EXTENT.minZ)) / 2) * gScale;
+    gctx.fillStyle = '#c2ae8c';
+    gctx.fillRect(0, 0, gW, gH);
+    for (let i = 0; i < 2600; i++) {
+        const r = 6 + Math.random() * 70;
+        const x = Math.random() * gW;
+        const y = Math.random() * gH;
+        const grad = gctx.createRadialGradient(x, y, 1, x, y, r);
+        const dark = Math.random() < 0.5;
+        grad.addColorStop(0, dark ? 'rgba(150,132,102,0.16)' : 'rgba(214,200,172,0.14)');
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+        gctx.fillStyle = grad;
+        gctx.fillRect(x - r, y - r, r * 2, r * 2);
     }
-    materials.set('shop', new THREE.MeshLambertMaterial({ map: textures.shop }));
-    materials.set('roof', new THREE.MeshLambertMaterial({ map: textures.roof }));
-    materials.set('concrete', new THREE.MeshLambertMaterial({ map: textures.concrete }));
-    materials.set('plaza', new THREE.MeshLambertMaterial({ map: textures.plaza }));
-    materials.set('sidewalk', new THREE.MeshLambertMaterial({ map: textures.sidewalk }));
-    materials.set('grass', new THREE.MeshLambertMaterial({ map: textures.grass }));
-
-    const groundGeo = new THREE.PlaneGeometry(CITY + 1200, CITY + 1200);
-    const ground = new THREE.Mesh(groundGeo, new THREE.MeshLambertMaterial({ map: textures.asphalt }));
+    // قطع أراضي حول المباني
+    gctx.fillStyle = 'rgba(140,124,98,0.35)';
+    for (const b of BUILDINGS) {
+        const pad = 6;
+        gctx.fillRect(gx(b.minX - pad), gz(b.minZ - pad), Math.max(2, (b.maxX - b.minX + pad * 2) * gScale), Math.max(2, (b.maxZ - b.minZ + pad * 2) * gScale));
+    }
+    // شريط تنمية على طول الشوارع
+    gctx.lineCap = 'round';
+    gctx.lineJoin = 'round';
+    gctx.strokeStyle = 'rgba(176,160,128,0.62)';
+    for (const road of ROADS) {
+        if (road.len < 8) continue;
+        gctx.lineWidth = Math.max(2, road.width * gScale * 2.6);
+        gctx.beginPath();
+        for (let i = 0; i < road.pts.length; i++) {
+            const p = road.pts[i];
+            if (i === 0) gctx.moveTo(gx(p[0]), gz(p[1]));
+            else gctx.lineTo(gx(p[0]), gz(p[1]));
+        }
+        gctx.stroke();
+    }
+    const groundTex = new THREE.CanvasTexture(groundCanvas);
+    groundTex.colorSpace = THREE.SRGBColorSpace;
+    groundTex.anisotropy = 8;
+    const ground = new THREE.Mesh(
+        new THREE.PlaneGeometry(gSpanX, gSpanZ),
+        new THREE.MeshLambertMaterial({ map: groundTex })
+    );
     ground.rotation.x = -Math.PI / 2;
+    ground.position.set(CENTER.x, -0.06, CENTER.z);
     ground.receiveShadow = true;
     group.add(ground);
 
-    const landmarks = [];
-    const parked = [];
-    const animators = [];
+    // ---------------- الشوارع ----------------
+
+    const roadAccs = new Map();
+    const sidewalkAcc = makeAcc();
+    const SIDEWALK = 2.7;
+    for (const road of ROADS) {
+        if (road.len < 4) continue;
+        const key = road.lanes + '|' + (road.oneway ? 1 : 0);
+        let acc = roadAccs.get(key);
+        if (!acc) {
+            acc = makeAcc();
+            roadAccs.set(key, acc);
+        }
+        const half = road.width / 2;
+        pushRibbon(acc, road.pts, road.cum, 0, half, 0.02, 12);
+        const walkable = road.cls !== 'service' && road.cls !== 'track' && road.cls !== 'pedestrian' && road.cls !== 'motorway' && road.cls !== 'trunk';
+        if (walkable && road.width < 30) {
+            pushRibbon(sidewalkAcc, road.pts, road.cum, half + SIDEWALK / 2, SIDEWALK / 2, 0.16, 6);
+            pushRibbon(sidewalkAcc, road.pts, road.cum, -(half + SIDEWALK / 2), SIDEWALK / 2, 0.16, 6);
+        }
+    }
+
+    const roadMeshes = [];
+    for (const [key, acc] of roadAccs) {
+        if (!acc.pos.length) continue;
+        const parts = key.split('|');
+        const tex = roadSurfaceTexture(parseInt(parts[0], 10) || 2, parts[1] === '1');
+        tex.wrapS = THREE.ClampToEdgeWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        tex.anisotropy = 8;
+        const mesh = new THREE.Mesh(accGeometry(acc), new THREE.MeshLambertMaterial({ map: tex, side: THREE.DoubleSide }));
+        mesh.receiveShadow = true;
+        group.add(mesh);
+        roadMeshes.push(mesh);
+    }
+
+    // ---------------- تقاطعات الشوارع ----------------
+
+    const plainAsphalt = textures.asphalt.clone();
+    plainAsphalt.needsUpdate = true;
+    plainAsphalt.wrapS = THREE.RepeatWrapping;
+    plainAsphalt.wrapT = THREE.RepeatWrapping;
+    plainAsphalt.repeat.set(2, 2);
+    const discPos = [];
+    const discUv = [];
+    const discIdx = [];
+    const SEG = 12;
+    for (const [key, list] of nodes) {
+        if (list.length < 2) continue;
+        const parts = key.split(',');
+        const cx = parseInt(parts[0], 10);
+        const cz = parseInt(parts[1], 10);
+        let radius = 0;
+        for (const item of list) radius = Math.max(radius, ROADS[item.i].width / 2);
+        radius += 1.4;
+        const base = discPos.length / 3;
+        discPos.push(cx, 0.045, cz);
+        discUv.push(0.5, 0.5);
+        for (let i = 0; i <= SEG; i++) {
+            const a = (i / SEG) * Math.PI * 2;
+            discPos.push(cx + Math.cos(a) * radius, 0.045, cz + Math.sin(a) * radius);
+            discUv.push(0.5 + Math.cos(a) * 0.5, 0.5 + Math.sin(a) * 0.5);
+        }
+        for (let i = 1; i <= SEG; i++) discIdx.push(base, base + i + 1, base + i);
+    }
+    const discGeo = new THREE.BufferGeometry();
+    discGeo.setAttribute('position', new THREE.Float32BufferAttribute(discPos, 3));
+    discGeo.setAttribute('uv', new THREE.Float32BufferAttribute(discUv, 2));
+    discGeo.setIndex(discIdx);
+    discGeo.computeVertexNormals();
+    const discs = new THREE.Mesh(discGeo, new THREE.MeshLambertMaterial({ map: plainAsphalt, color: 0xb9b9bd, side: THREE.DoubleSide }));
+    discs.receiveShadow = true;
+    group.add(discs);
+
+    const walkTex = textures.sidewalk;
+    walkTex.wrapS = THREE.RepeatWrapping;
+    walkTex.wrapT = THREE.RepeatWrapping;
+    const sidewalks = new THREE.Mesh(
+        accGeometry(sidewalkAcc),
+        new THREE.MeshLambertMaterial({ map: walkTex, side: THREE.DoubleSide, color: 0xd6cfc2 })
+    );
+    sidewalks.receiveShadow = true;
+    group.add(sidewalks);
+
+    // ---------------- المباني (مربعات للتحميل التدريجي) ----------------
+
+    const TILE = 700;
+    const tiles = new Map();
+    for (const b of BUILDINGS) {
+        const key = Math.floor(b.cx / TILE) + ',' + Math.floor(b.cz / TILE);
+        let tile = tiles.get(key);
+        if (!tile) {
+            tile = { acc: makeAcc(), cx: 0, cz: 0, n: 0 };
+            tiles.set(key, tile);
+        }
+        pushPrism(tile.acc, b.pts, b.h, b.tint, true, true);
+        tile.cx += b.cx;
+        tile.cz += b.cz;
+        tile.n++;
+    }
+
+    const facadeTex = buildingTexture();
+    facadeTex.wrapS = THREE.RepeatWrapping;
+    facadeTex.wrapT = THREE.RepeatWrapping;
+    facadeTex.anisotropy = 4;
+    const facadeHi = new THREE.MeshLambertMaterial({ map: facadeTex, vertexColors: true, side: THREE.DoubleSide });
+    const facadeLo = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+
+    const tileList = [];
+    for (const tile of tiles.values()) {
+        if (!tile.acc.pos.length) continue;
+        const geo = accGeometry(tile.acc, true);
+        const hi = new THREE.Mesh(geo, facadeHi);
+        const lo = new THREE.Mesh(geo, facadeLo);
+        hi.castShadow = true;
+        hi.receiveShadow = true;
+        lo.receiveShadow = true;
+        lo.visible = false;
+        group.add(hi, lo);
+        tileList.push({ cx: tile.cx / tile.n, cz: tile.cz / tile.n, hi: hi, lo: lo });
+    }
+
+    // ---------------- النخل والشجر وأعمدة النور ----------------
+
     const palms = [];
     const trees = [];
-
-    const addBuilding = (x, z, w, d, h, styleIndex, opts) => {
-        const settings = opts || {};
-        const style = wallDefs[styleIndex % wallDefs.length];
-        const baseY = 0.5;
-        const shopH = settings.noShop ? 0 : 3.4;
-        if (shopH > 0) {
-            addBox('shop', x, baseY, z, w, shopH, d, { hRepeat: 12, vRepeat: shopH });
-        }
-        const bodyH = h - shopH;
-        addBox(style.key, x, baseY + shopH, z, w, bodyH, d, { hRepeat: 14, vRepeat: 11 });
-        addBox('roof', x, baseY + h, z, w + 0.3, 0.3, d + 0.3, { roof: true, roofRepeat: 10 });
-        const pw = 0.5;
-        addBox('concrete', x, baseY + h + 0.3, z - d / 2, w, 1.1, pw);
-        addBox('concrete', x, baseY + h + 0.3, z + d / 2, w, 1.1, pw);
-        addBox('concrete', x - w / 2, baseY + h + 0.3, z, pw, 1.1, d);
-        addBox('concrete', x + w / 2, baseY + h + 0.3, z, pw, 1.1, d);
-        const tanks = 1 + Math.floor(Math.random() * 3);
-        for (let i = 0; i < tanks; i++) {
-            const tank = cylinderGeo(1.15, 1.15, 2.1, 8);
-            tank.translate(x + rand(-w / 2 + 4, w / 2 - 4), baseY + h + 1.35, z + rand(-d / 2 + 4, d / 2 - 4));
-            addGeo('concrete', tank);
-        }
-        for (let i = 0; i < 2; i++) {
-            addBox('concrete', x + rand(-w / 2 + 4, w / 2 - 4), baseY + h + 0.3, z + rand(-d / 2 + 4, d / 2 - 4), 2.4, 1.1, 2.4);
-        }
-        if (h > 34) {
-            const topH = rand(8, 16);
-            const tw = w * 0.62;
-            const td = d * 0.62;
-            addBox(style.key, x, baseY + h + 0.6, z, tw, topH, td, { hRepeat: 14, vRepeat: 11 });
-            addBox('roof', x, baseY + h + 0.6 + topH, z, tw + 0.2, 0.3, td + 0.2, { roof: true, roofRepeat: 10 });
-            addCollider(x, z, tw, td, h + topH);
-        }
-        addCollider(x, z, w, d, h);
-        return { x, z, w, d, h };
-    };
-
-    const addPalm = (x, z, scale) => {
-        palms.push([x, z, scale || 1]);
-    };
-    const addTree = (x, z, scale) => {
-        trees.push([x, z, scale || 1]);
-    };
-
-    const blockKinds = new Map();
-    for (const item of LANDMARKS) blockKinds.set(item.i + ',' + item.j, item.kind);
-
-    for (let i = 0; i < BLOCKS; i++) {
-        for (let j = 0; j < BLOCKS; j++) {
-            const center = blockCenter(i, j);
-            const kind = blockKinds.get(i + ',' + j) || 'district';
-            const platformMat = kind === 'park' ? 'grass' : kind === 'mall' || kind === 'square' ? 'plaza' : 'sidewalk';
-            addBox(platformMat, center.x, 0.1, center.z, BLOCK_SIZE, 0.5, BLOCK_SIZE, { roof: true, roofRepeat: 8, hRepeat: 8, vRepeat: 8 });
-            addBox('concrete', center.x, 0.0, center.z, BLOCK_SIZE + 1.6, 0.36, BLOCK_SIZE + 1.6);
+    const lamps = [];
+    for (const road of ROADS) {
+        if (road.len < 40) continue;
+        const step = road.cls === 'primary' || road.cls === 'secondary' ? 34 : 52;
+        const off = road.width / 2 + SIDEWALK + 1.4;
+        for (let s = 12; s < road.len - 12; s += step) {
+            const p = roadPoint(road, s);
+            const nx = Math.cos(p.a);
+            const nz = -Math.sin(p.a);
+            const side = (Math.floor(s / step) % 2) ? 1 : -1;
+            const x = p.x + nx * off * side;
+            const z = p.z + nz * off * side;
+            if (collide(x, z, 1.4)) continue;
+            if (palms.length < 1300 && Math.random() < 0.42) palms.push([x, z, 0.85 + Math.random() * 0.4]);
+            else if (trees.length < 800 && Math.random() < 0.4) trees.push([x, z, 0.8 + Math.random() * 0.5]);
+            if (road.cls !== 'service' && road.cls !== 'residential' && s % (step * 2) < step) lamps.push([x, z, p.a]);
         }
     }
 
-    for (let i = 0; i < BLOCKS; i++) {
-        for (let j = 0; j < BLOCKS; j++) {
-            const kind = blockKinds.get(i + ',' + j);
-            if (kind) continue;
-            const center = blockCenter(i, j);
-            const quadrant = 78;
-            for (let q = 0; q < 4; q++) {
-                const dx = q % 2 === 0 ? -1 : 1;
-                const dz = q < 2 ? -1 : 1;
-                const w = rand(42, 64);
-                const d = rand(42, 64);
-                const h = Math.random() < 0.22 ? rand(34, 58) : rand(11, 30);
-                addBuilding(
-                    center.x + dx * (quadrant / 2 + rand(-4, 4)),
-                    center.z + dz * (quadrant / 2 + rand(-4, 4)),
-                    w, d, h,
-                    Math.floor(Math.random() * wallDefs.length)
-                );
-            }
-            for (let n = 0; n < 5; n++) {
-                const edge = BLOCK_SIZE / 2 - 5;
-                const along = rand(-edge, edge);
-                const side = Math.floor(Math.random() * 4);
-                if (side === 0) addPalm(center.x + along, center.z - edge);
-                else if (side === 1) addPalm(center.x + along, center.z + edge);
-                else if (side === 2) addPalm(center.x - edge, center.z + along);
-                else addPalm(center.x + edge, center.z + along);
-            }
-        }
-    }
-
-    const addSignAt = (text, x, y, z, rotY, w, h, opts) => {
-        const sign = makeSign(text, w, h, opts);
-        sign.position.set(x, y, z);
-        sign.rotation.y = rotY;
-        group.add(sign);
-        return sign;
-    };
-
-    const addParkedRow = (x0, z0, count, step, angle) => {
-        for (let i = 0; i < count; i++) {
-            const px = x0 + Math.cos(angle) * step * i;
-            const pz = z0 + Math.sin(angle) * step * i;
-            parked.push({ x: px, z: pz, a: angle });
-            addCollider(px, pz, 2.6, 5, 2);
-        }
-    };
-
-    for (const item of LANDMARKS) {
-        const center = blockCenter(item.i, item.j);
-        const x = center.x;
-        const z = center.z;
-        landmarks.push({ name: item.name, kind: item.kind, x, z });
-
-        if (item.kind === 'mall') {
-            addBuilding(x, z - 10, 112, 66, 17, 2);
-            addSignAt(item.name, x, 12.6, z + 23.6, 0, 52, 11);
-            addBox('concrete', x, 12.4, z + 28, 46, 1.1, 16);
-            for (const dx of [-20, 20]) {
-                for (const dz of [21, 35]) {
-                    const col = cylinderGeo(0.5, 0.5, 12.4, 8);
-                    col.translate(x + dx, 6.7, z + dz);
-                    addGeo('concrete', col);
-                }
-            }
-            const basin = cylinderGeo(9, 10, 1.2, 20);
-            basin.translate(x, 1.1, z + 52);
-            addGeo('concrete', basin);
-            addParkedRow(x - 46, z + 44, 9, 11, 0);
-            addParkedRow(x + 30, z + 44, 5, 11, 0);
-            for (let n = 0; n < 8; n++) addPalm(x - 52 + n * 15, z + 62);
-        }
-
-        if (item.kind === 'park') {
-            const wheel = new THREE.Group();
-            wheel.position.set(x, 0, z - 6);
-            const rim = new THREE.Mesh(new THREE.TorusGeometry(20, 0.7, 8, 44), new THREE.MeshLambertMaterial({ color: 0xd94b3f }));
-            rim.position.y = 24;
-            rim.rotation.y = Math.PI / 2;
-            wheel.add(rim);
-            const spokes = new THREE.Group();
-            const spokeMat = new THREE.MeshLambertMaterial({ color: 0xe8e2d4 });
-            for (let s = 0; s < 14; s++) {
-                const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.35, 19.6), spokeMat);
-                spoke.position.set(0, 0, 9.8);
-                const holder = new THREE.Group();
-                holder.rotation.x = (s / 14) * Math.PI * 2;
-                holder.add(spoke);
-                spokes.add(holder);
-            }
-            spokes.position.y = 24;
-            wheel.add(spokes);
-            const cabinMat = [0x3b6ea5, 0xe0a52c, 0x4b9b6a, 0xc45a8a];
-            const cabins = [];
-            for (let s = 0; s < 14; s++) {
-                const ang = (s / 14) * Math.PI * 2;
-                const cabin = new THREE.Mesh(new THREE.BoxGeometry(3.2, 3, 2.6), new THREE.MeshLambertMaterial({ color: cabinMat[s % cabinMat.length] }));
-                cabin.position.set(0, 24 + Math.cos(ang) * 20, Math.sin(ang) * 20);
-                wheel.add(cabin);
-                cabins.push(cabin);
-            }
-            for (const dz of [-10, 10]) {
-                const leg = new THREE.Mesh(new THREE.BoxGeometry(1.4, 24, 1.4), new THREE.MeshLambertMaterial({ color: 0x9aa2a8 }));
-                leg.position.set(dz * 0.35, 12, dz);
-                leg.rotation.z = dz > 0 ? -0.32 : 0.32;
-                wheel.add(leg);
-            }
-            const hub = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 1.6, 3, 12), new THREE.MeshLambertMaterial({ color: 0xb8bcc0 }));
-            hub.rotation.z = Math.PI / 2;
-            hub.position.y = 24;
-            wheel.add(hub);
-            group.add(wheel);
-            addCollider(x, z - 6, 22, 22, 44);
-            animators.push((t) => {
-                spokes.rotation.x = t * 0.16;
-                for (let s = 0; s < 14; s++) {
-                    const ang = (s / 14) * Math.PI * 2 + t * 0.16;
-                    cabins[s].position.set(0, 24 + Math.cos(ang) * 20, Math.sin(ang) * 20);
-                }
-            });
-            addSignAt('دريم لاند', x, 8, z + 40, 0, 34, 8, { bg: '#3a1f4d', bg2: '#6a2f7a' });
-            for (let n = 0; n < 5; n++) addBox('concrete', x - 55 + n * 27, 0.6, z + 52, 8, 3.4, 6);
-            for (let n = 0; n < 22; n++) addPalm(x + rand(-66, 66), z + rand(-66, 66));
-            for (let n = 0; n < 12; n++) addTree(x + rand(-70, 70), z + rand(-70, 70));
-        }
-
-        if (item.kind === 'campus') {
-            addBuilding(x - 34, z - 30, 58, 44, 17, 4);
-            addBuilding(x + 38, z - 30, 48, 44, 14, 1);
-            addBuilding(x, z + 30, 96, 34, 12, 4);
-            addSignAt(item.name, x, 13.4, z + 47.4, 0, 50, 10, { bg: '#0f2b1f', bg2: '#1d4a34', border: '#cfe3c4' });
-            addBox('concrete', x, 0.6, z - 64, 9, 30, 9);
-            const clockFace = canvasTexture(128, 128, (ctx, S) => {
-                ctx.fillStyle = '#f4efe2';
-                ctx.beginPath();
-                ctx.arc(S / 2, S / 2, S / 2 - 4, 0, Math.PI * 2);
-                ctx.fill();
-                ctx.strokeStyle = '#2b2b2b';
-                ctx.lineWidth = 6;
-                ctx.stroke();
-                ctx.lineWidth = 5;
-                ctx.beginPath();
-                ctx.moveTo(S / 2, S / 2);
-                ctx.lineTo(S / 2, S / 2 - 32);
-                ctx.stroke();
-                ctx.beginPath();
-                ctx.moveTo(S / 2, S / 2);
-                ctx.lineTo(S / 2 + 24, S / 2 + 8);
-                ctx.stroke();
-            });
-            const face = new THREE.Mesh(new THREE.PlaneGeometry(7, 7), new THREE.MeshBasicMaterial({ map: clockFace }));
-            face.position.set(x, 26, z - 59.4);
-            group.add(face);
-            addBox('roof', x, 30.6, z - 64, 10.5, 0.4, 10.5, { roof: true });
-            addBox('concrete', x - 30, 0.6, z + 56, 4, 7, 4);
-            addBox('concrete', x + 30, 0.6, z + 56, 4, 7, 4);
-            addBox('concrete', x, 7.2, z + 56, 64, 1.2, 1.6);
-            for (let n = 0; n < 8; n++) addPalm(x - 56 + n * 16, z + 62);
-        }
-
-        if (item.kind === 'square') {
-            const round = new THREE.Mesh(new THREE.CircleGeometry(36, 32), new THREE.MeshLambertMaterial({ map: textures.plaza }));
-            round.rotation.x = -Math.PI / 2;
-            round.position.set(x, 0.62, z);
-            group.add(round);
-            addBox('concrete', x, 0.6, z, 7, 2, 7);
-            const obelisk = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 2.2, 22, 4), new THREE.MeshLambertMaterial({ color: 0xd9d3c4 }));
-            obelisk.position.set(x, 12.6, z);
-            obelisk.rotation.y = Math.PI / 4;
-            group.add(obelisk);
-            addCollider(x, z, 6, 6, 24);
-            addSignAt(item.name, x, 4.2, z + 24, 0, 30, 7, { bg: '#1d2a38', bg2: '#2f4a5f' });
-            for (let n = 0; n < 10; n++) {
-                const ang = (n / 10) * Math.PI * 2;
-                addPalm(x + Math.cos(ang) * 30, z + Math.sin(ang) * 30);
-            }
-            for (let n = 0; n < 4; n++) {
-                const ang = (n / 4) * Math.PI * 2 + 0.6;
-                const pole = cylinderGeo(0.18, 0.18, 12, 6);
-                pole.translate(x + Math.cos(ang) * 12, 6.6, z + Math.sin(ang) * 12);
-                addGeo('concrete', pole);
-            }
-        }
-
-        if (item.kind === 'hospital') {
-            addBuilding(x, z - 14, 96, 58, 21, 4);
-            addSignAt(item.name, x, 17.4, z + 15.4, 0, 46, 10, { bg: '#0d2b3a', bg2: '#12455c' });
-            const cross = canvas2d(128, 128);
-            const cx = cross.getContext('2d');
-            cx.fillStyle = '#f6f2ea';
-            cx.fillRect(0, 0, 128, 128);
-            cx.fillStyle = '#c8322f';
-            cx.fillRect(52, 20, 24, 88);
-            cx.fillRect(20, 52, 88, 24);
-            const crossTex = new THREE.CanvasTexture(cross);
-            crossTex.colorSpace = THREE.SRGBColorSpace;
-            const crossMesh = new THREE.Mesh(new THREE.PlaneGeometry(9, 9), new THREE.MeshBasicMaterial({ map: crossTex }));
-            crossMesh.position.set(x + 52, 18, z + 15.4);
-            group.add(crossMesh);
-            addBuilding(x - 50, z + 44, 44, 34, 10, 4);
-            for (let n = 0; n < 6; n++) addPalm(x - 40 + n * 17, z + 62);
-        }
-
-        if (item.kind === 'factory') {
-            addBuilding(x - 20, z - 34, 100, 48, 12, 2, { noShop: true });
-            addBuilding(x + 46, z + 26, 52, 56, 11, 3, { noShop: true });
-            addSignAt(item.name, x, 12.4, z - 9.4, 0, 52, 10, { bg: '#3a2c18', bg2: '#5c4526' });
-            for (let n = 0; n < 2; n++) {
-                const chimney = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 3.2, 42, 10), new THREE.MeshLambertMaterial({ color: 0xb8a89a }));
-                chimney.position.set(x - 46 + n * 22, 21.5, z - 62);
-                group.add(chimney);
-                addCollider(x - 46 + n * 22, z - 62, 6, 6, 42);
-            }
-            for (let n = 0; n < 3; n++) {
-                const silo = new THREE.Mesh(new THREE.CylinderGeometry(5, 5, 18, 12), new THREE.MeshLambertMaterial({ color: 0xcfc7b6 }));
-                silo.position.set(x + 34 + n * 12, 9.5, z - 50);
-                group.add(silo);
-                addCollider(x + 34 + n * 12, z - 50, 10, 10, 18);
-            }
-            for (let n = 0; n < 8; n++) addBox('concrete', x - 60 + n * 15, 0.6, z + 56, 12, 2.8, 6);
-        }
-
-        if (item.kind === 'district') {
-            for (let n = 0; n < 6; n++) {
-                const row = n < 3 ? -1 : 1;
-                const col = n % 3;
-                const vx = x - 52 + col * 52;
-                const vz = z + row * 40;
-                addBuilding(vx, vz, 26, 22, rand(7, 12), 0);
-                addBox('concrete', vx, 0.6, vz + 16, 30, 1.5, 0.5);
-                addBox('concrete', vx - 15, 0.6, vz, 0.5, 1.5, 32);
-                addBox('concrete', vx + 15, 0.6, vz, 0.5, 1.5, 32);
-                addPalm(vx + 12, vz + 14, 0.9);
-                addTree(vx - 12, vz + 14, 0.8);
-            }
-            addSignAt(item.name, x, 5.2, z + 68, 0, 34, 7.5, { bg: '#1f2b1c', bg2: '#37472f' });
-        }
-    }
-
-    // ---------------- الطرق ----------------
-
-    const dashGeo = new THREE.BoxGeometry(0.42, 0.06, 5);
-    const dashMat = new THREE.MeshBasicMaterial({ color: 0xefe7d5 });
-    const dashPositions = [];
-    for (let i = 0; i <= BLOCKS; i++) {
-        const line = -HALF + i * PITCH;
-        for (let t = -HALF; t < HALF; t += 11) {
-            const nearest = -HALF + Math.round((t + HALF) / PITCH) * PITCH;
-            if (Math.abs(t - nearest) < ROAD_HALF + 8) continue;
-            dashPositions.push([line, t, 0]);
-            dashPositions.push([t, line, 1]);
-        }
-    }
-    const dashes = new THREE.InstancedMesh(dashGeo, dashMat, dashPositions.length);
-    const matrix = new THREE.Matrix4();
-    const quat = new THREE.Quaternion();
-    const one = new THREE.Vector3(1, 1, 1);
-    dashPositions.forEach((item, index) => {
-        const rotation = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, item[2] ? Math.PI / 2 : 0, 0));
-        matrix.compose(new THREE.Vector3(item[0], 0.04, item[1]), rotation, one);
-        dashes.setMatrixAt(index, matrix);
-    });
-    dashes.instanceMatrix.needsUpdate = true;
-    group.add(dashes);
-
-    const edgeMat = new THREE.MeshBasicMaterial({ color: 0xd6cfc0 });
-    for (let i = 0; i <= BLOCKS; i++) {
-        const line = -HALF + i * PITCH;
-        for (const side of [-1, 1]) {
-            const offset = side * (ROAD_HALF - 1.2);
-            const hLine = new THREE.Mesh(new THREE.BoxGeometry(CITY, 0.05, 0.34), edgeMat);
-            hLine.position.set(0, 0.045, line + offset);
-            group.add(hLine);
-            const vLine = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.05, CITY), edgeMat);
-            vLine.position.set(line + offset, 0.045, 0);
-            group.add(vLine);
-        }
-    }
-
-    const zebraPositions = [];
-    for (let i = 0; i <= BLOCKS; i++) {
-        for (let j = 0; j <= BLOCKS; j++) {
-            const xi = -HALF + i * PITCH;
-            const zj = -HALF + j * PITCH;
-            for (const side of [-1, 1]) {
-                for (let s = 0; s < 12; s++) {
-                    const across = -ROAD_HALF + 1.6 + s * 2.6;
-                    zebraPositions.push([xi + across, zj + side * (ROAD_HALF + 3.2), 0]);
-                    zebraPositions.push([xi + side * (ROAD_HALF + 3.2), zj + across, 1]);
-                }
-            }
-        }
-    }
-    const zebraGeo = new THREE.BoxGeometry(0.95, 0.04, 4.2);
-    const zebra = new THREE.InstancedMesh(zebraGeo, new THREE.MeshBasicMaterial({ color: 0xe9e2d2 }), zebraPositions.length);
-    zebraPositions.forEach((item, index) => {
-        const rotation = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, item[2] ? Math.PI / 2 : 0, 0));
-        matrix.compose(new THREE.Vector3(item[0], 0.045, item[1]), rotation, one);
-        zebra.setMatrixAt(index, matrix);
-    });
-    zebra.instanceMatrix.needsUpdate = true;
-    group.add(zebra);
-
-    // ---------------- مطبات ----------------
-
-    const bumpTex = canvasTexture(128, 64, (ctx, S, H) => {
-        ctx.fillStyle = '#2b2b2b';
-        ctx.fillRect(0, 0, S, H);
-        ctx.fillStyle = '#e0b13a';
-        for (let i = -H; i < S; i += 32) {
-            ctx.save();
-            ctx.beginPath();
-            ctx.moveTo(i, H);
-            ctx.lineTo(i + 16, H);
-            ctx.lineTo(i + 16 + H, 0);
-            ctx.lineTo(i + H, 0);
-            ctx.closePath();
-            ctx.fill();
-            ctx.restore();
-        }
-    });
-    const bumpMat = new THREE.MeshLambertMaterial({ map: bumpTex });
-    const bumps = [];
-    for (let i = 0; i <= BLOCKS; i++) {
-        const line = -HALF + i * PITCH;
-        for (let j = 0; j < BLOCKS; j++) {
-            if ((i + j) % 3 !== 0) continue;
-            const t = -HALF + j * PITCH + PITCH / 2;
-            const horizontal = (i + j) % 2 === 0;
-            const geo = new THREE.BoxGeometry(horizontal ? 1.8 : ROAD_HALF * 2, 0.16, horizontal ? ROAD_HALF * 2 : 1.8);
-            geo.translate(horizontal ? line : t, 0.09, horizontal ? t : line);
-            addGeo('bump', geo);
-            bumps.push(horizontal ? { x: line, z: t, axis: 0 } : { x: t, z: line, axis: 1 });
-        }
-    }
-    materials.set('bump', bumpMat);
-
-    // ---------------- أعمدة النور ----------------
-
-    const poleGeo = new THREE.CylinderGeometry(0.16, 0.22, 8, 6);
-    const poleMat = new THREE.MeshLambertMaterial({ color: 0x6d6a63 });
-    const lampGeo = new THREE.BoxGeometry(1.8, 0.3, 0.6);
-    const lampMat = new THREE.MeshBasicMaterial({ color: 0xfff2cc });
-    const poleSpots = [];
-    for (let i = 0; i <= BLOCKS; i++) {
-        const line = -HALF + i * PITCH;
-        for (let t = -HALF + 24; t < HALF - 24; t += 40) {
-            const nearest = -HALF + Math.round((t + HALF) / PITCH) * PITCH;
-            if (Math.abs(t - nearest) < ROAD_HALF + 6) continue;
-            poleSpots.push([line + (ROAD_HALF + 2.6), t, 0]);
-            poleSpots.push([line - (ROAD_HALF + 2.6), t, 0]);
-            poleSpots.push([t, line + (ROAD_HALF + 2.6), 1]);
-            poleSpots.push([t, line - (ROAD_HALF + 2.6), 1]);
-        }
-    }
-    const poles = new THREE.InstancedMesh(poleGeo, poleMat, poleSpots.length);
-    const lamps = new THREE.InstancedMesh(lampGeo, lampMat, poleSpots.length);
-    poleSpots.forEach((spot, index) => {
-        matrix.compose(new THREE.Vector3(spot[0], 4, spot[1]), quat.identity(), one);
-        poles.setMatrixAt(index, matrix);
-        const lampRotation = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, spot[2] ? Math.PI / 2 : 0, 0));
-        const lampOffset = spot[2] ? new THREE.Vector3(0, 0, spot[0] > 0 ? -0.9 : 0.9) : new THREE.Vector3(spot[0] > 0 ? -0.9 : 0.9, 0, 0);
-        matrix.compose(new THREE.Vector3(spot[0], 7.9, spot[1]).add(lampOffset), lampRotation, one);
-        lamps.setMatrixAt(index, matrix);
-    });
-    poles.instanceMatrix.needsUpdate = true;
-    lamps.instanceMatrix.needsUpdate = true;
-    group.add(poles, lamps);
-
-    // ---------------- النخل والشجر ----------------
-
-    const trunkGeo = new THREE.CylinderGeometry(0.26, 0.44, 7.5, 6);
+    const trunkGeo = new THREE.CylinderGeometry(0.22, 0.36, 7, 6);
     const trunkMat = new THREE.MeshLambertMaterial({ color: 0x8a6f4d });
     const frondGeos = [];
-    for (let f = 0; f < 7; f++) {
-        const frond = new THREE.BoxGeometry(0.5, 0.16, 3.6);
-        frond.translate(0, 0, 1.8);
-        frond.rotateX(-0.42);
-        frond.rotateY((f / 7) * Math.PI * 2);
+    for (let f = 0; f < 5; f++) {
+        const frond = new THREE.BoxGeometry(0.55, 0.14, 3.2);
+        frond.translate(0, 0, 1.6);
+        frond.rotateX(-0.4);
+        frond.rotateY((f / 5) * Math.PI * 2);
         frondGeos.push(frond);
     }
     const crownGeo = mergeGeoms(frondGeos);
     const crownMat = new THREE.MeshLambertMaterial({ color: 0x3f6b34 });
     const palmTrunks = new THREE.InstancedMesh(trunkGeo, trunkMat, Math.max(1, palms.length));
     const palmCrowns = new THREE.InstancedMesh(crownGeo, crownMat, Math.max(1, palms.length));
+    const mtx = new THREE.Matrix4();
+    const quat = new THREE.Quaternion();
+    const one = new THREE.Vector3(1, 1, 1);
     palms.forEach((spot, index) => {
-        const scale = spot[2];
-        const s = new THREE.Vector3(scale, scale, scale);
-        matrix.compose(new THREE.Vector3(spot[0], 3.75 * scale, spot[1]), quat.identity(), s);
-        palmTrunks.setMatrixAt(index, matrix);
-        matrix.compose(new THREE.Vector3(spot[0], 7.4 * scale, spot[1]), quat.identity(), s);
-        palmCrowns.setMatrixAt(index, matrix);
+        const sc = new THREE.Vector3(spot[2], spot[2], spot[2]);
+        mtx.compose(new THREE.Vector3(spot[0], 3.5 * spot[2], spot[1]), quat.identity(), sc);
+        palmTrunks.setMatrixAt(index, mtx);
+        mtx.compose(new THREE.Vector3(spot[0], 6.9 * spot[2], spot[1]), quat.identity(), sc);
+        palmCrowns.setMatrixAt(index, mtx);
     });
     palmTrunks.instanceMatrix.needsUpdate = true;
     palmCrowns.instanceMatrix.needsUpdate = true;
+    palmTrunks.castShadow = true;
     group.add(palmTrunks, palmCrowns);
 
-    const treeTrunkGeo = new THREE.CylinderGeometry(0.3, 0.4, 3.4, 6);
-    const leafGeo = new THREE.IcosahedronGeometry(2.7, 0);
-    const treeTrunks = new THREE.InstancedMesh(treeTrunkGeo, trunkMat, Math.max(1, trees.length));
-    const treeLeaves = new THREE.InstancedMesh(leafGeo, new THREE.MeshLambertMaterial({ color: 0x4d7040 }), Math.max(1, trees.length));
+    const treeTrunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.26, 0.34, 3.2, 6), trunkMat, Math.max(1, trees.length));
+    const treeLeaves = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(2.4, 0), new THREE.MeshLambertMaterial({ color: 0x4d7040 }), Math.max(1, trees.length));
     trees.forEach((spot, index) => {
-        const scale = spot[2];
-        const s = new THREE.Vector3(scale, scale, scale);
-        matrix.compose(new THREE.Vector3(spot[0], 1.7 * scale, spot[1]), quat.identity(), s);
-        treeTrunks.setMatrixAt(index, matrix);
-        matrix.compose(new THREE.Vector3(spot[0], 4.6 * scale, spot[1]), quat.identity(), s);
-        treeLeaves.setMatrixAt(index, matrix);
+        const sc = new THREE.Vector3(spot[2], spot[2], spot[2]);
+        mtx.compose(new THREE.Vector3(spot[0], 1.6 * spot[2], spot[1]), quat.identity(), sc);
+        treeTrunks.setMatrixAt(index, mtx);
+        mtx.compose(new THREE.Vector3(spot[0], 4.3 * spot[2], spot[1]), quat.identity(), sc);
+        treeLeaves.setMatrixAt(index, mtx);
     });
     treeTrunks.instanceMatrix.needsUpdate = true;
     treeLeaves.instanceMatrix.needsUpdate = true;
+    treeLeaves.castShadow = true;
     group.add(treeTrunks, treeLeaves);
 
-    // ---------------- لوحات إعلانات ----------------
+    const poleGeo = new THREE.CylinderGeometry(0.13, 0.18, 8, 5);
+    const poleMat = new THREE.MeshLambertMaterial({ color: 0x6d6a63 });
+    const lampGeo = new THREE.BoxGeometry(1.6, 0.26, 0.5);
+    const lampMat = new THREE.MeshBasicMaterial({ color: 0xfff2cc });
+    const poles = new THREE.InstancedMesh(poleGeo, poleMat, Math.max(1, lamps.length));
+    const lampHeads = new THREE.InstancedMesh(lampGeo, lampMat, Math.max(1, lamps.length));
+    lamps.forEach((spot, index) => {
+        mtx.compose(new THREE.Vector3(spot[0], 4, spot[1]), quat.identity(), one);
+        poles.setMatrixAt(index, mtx);
+        const rot = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, spot[2], 0));
+        mtx.compose(new THREE.Vector3(spot[0], 7.9, spot[1]), rot, one);
+        lampHeads.setMatrixAt(index, mtx);
+    });
+    poles.instanceMatrix.needsUpdate = true;
+    lampHeads.instanceMatrix.needsUpdate = true;
+    group.add(poles, lampHeads);
 
-    const billboards = [
-        { text: 'أكتوبر سيتي', bg: '#12324a', bg2: '#1d5c7a' },
-        { text: 'بيت الوطن', bg: '#3a2418', bg2: '#6b4326' },
-        { text: 'مول العرب', bg: '#2a1440', bg2: '#4a2470' },
-    ];
-    let billboardIndex = 0;
-    for (let i = 0; i < BLOCKS; i++) {
-        for (let j = 0; j < BLOCKS; j++) {
-            if ((i + j) % 3 !== 0) continue;
-            const center = blockCenter(i, j);
-            const side = (i + j) % 4;
-            const bx = center.x + (side === 0 ? -70 : side === 1 ? 70 : 0);
-            const bz = center.z + (side === 2 ? -70 : side === 3 ? 70 : 0);
-            const info = billboards[billboardIndex % billboards.length];
-            billboardIndex++;
-            const sign = makeSign(info.text, 22, 6.5, { bg: info.bg, bg2: info.bg2 });
-            sign.position.set(bx, 11, bz);
-            sign.rotation.y = side === 0 ? Math.PI / 2 : side === 1 ? -Math.PI / 2 : side === 2 ? 0 : Math.PI;
-            group.add(sign);
-            const leg = new THREE.Mesh(new THREE.BoxGeometry(0.5, 9, 0.5), new THREE.MeshLambertMaterial({ color: 0x55524c }));
-            leg.position.set(bx, 4.5, bz);
-            group.add(leg);
-            addCollider(bx, bz, 2, 2, 9);
+    // ---------------- لافتات أسماء الشوارع ----------------
+
+    const named = ROADS.filter((r) => r.name && r.name.length > 2 && r.len > 70)
+        .sort((a, b) => b.len - a.len)
+        .slice(0, 200);
+    const atlas = signAtlas(named.map((r) => r.name));
+    const signAcc = makeAcc();
+    const signSpots = [];
+    for (const road of named) {
+        const cell = atlas.uv.get(road.name);
+        if (!cell) continue;
+        const step = Math.max(90, road.len / 6);
+        for (let s = step * 0.5; s < road.len; s += step) {
+            const p = roadPoint(road, s);
+            const nx = Math.cos(p.a);
+            const nz = -Math.sin(p.a);
+            const side = Math.random() < 0.5 ? 1 : -1;
+            const off = road.width / 2 + SIDEWALK + 0.8;
+            const x = p.x + nx * off * side;
+            const z = p.z + nz * off * side;
+            if (collide(x, z, 1.2)) continue;
+            signSpots.push([x, z, p.a]);
+            const w = 3.4;
+            const h = 0.85;
+            const y = 3.4;
+            // اتجاه اللافتة عمودي على الشارع
+            const ax = Math.sin(p.a);
+            const az = Math.cos(p.a);
+            const base = signAcc.pos.length / 3;
+            for (const flip of [1, -1]) {
+                const b2 = signAcc.pos.length / 3;
+                const sx = flip * ax * (w / 2);
+                const sz = flip * az * (w / 2);
+                signAcc.pos.push(
+                    x - sx, y - h / 2, z - sz,
+                    x + sx, y - h / 2, z + sz,
+                    x + sx, y + h / 2, z + sz,
+                    x - sx, y + h / 2, z - sz
+                );
+                const nxn = flip * az;
+                const nzn = -flip * ax;
+                for (let k = 0; k < 4; k++) signAcc.nor.push(nxn, 0, nzn);
+                if (flip > 0) signAcc.uv.push(cell.u0, cell.v0, cell.u1, cell.v0, cell.u1, cell.v1, cell.u0, cell.v1);
+                else signAcc.uv.push(cell.u1, cell.v0, cell.u0, cell.v0, cell.u0, cell.v1, cell.u1, cell.v1);
+                signAcc.idx.push(b2, b2 + 1, b2 + 2, b2, b2 + 2, b2 + 3);
+            }
+            addCollider(x, z, 0.6, 0.6);
         }
     }
+    const signs = new THREE.Mesh(
+        accGeometry(signAcc),
+        new THREE.MeshLambertMaterial({ map: atlas.texture, transparent: true, side: THREE.DoubleSide })
+    );
+    group.add(signs);
 
-    // ---------------- دمج الميشات ----------------
+    // ---------------- لافتات الأماكن ----------------
 
-    for (const [key, list] of batches) {
-        const material = materials.get(key) || new THREE.MeshLambertMaterial({ color: 0xcccccc });
-        const merged = new THREE.Mesh(mergeGeoms(list), material);
-        merged.castShadow = false;
-        merged.receiveShadow = true;
-        group.add(merged);
+    const landmarks = [];
+    const majorKinds = { mall: 1, university: 1, park: 1, hospital: 1, square: 1, district: 1, factory: 1, school: 1, mosque: 1 };
+    for (const place of PLACES) {
+        if (!place.name) continue;
+        const gap = Math.hypot(place.x - CENTER.x, place.z - CENTER.z);
+        if (gap > 4200) continue;
+        landmarks.push({
+            name: place.name,
+            x: place.x,
+            z: place.z,
+            kind: place.kind === 'university' ? 'campus' : place.kind,
+        });
     }
 
-    for (const spot of landmarks) {
-        const label = makeLabel(spot.name);
-        label.position.set(spot.x, spot.kind === 'park' ? 46 : 38, spot.z); label.scale.set(16, 4, 1);
-        group.add(label);
+    const billboards = landmarks
+        .filter((p) => majorKinds[p.kind] || majorKinds[p.kind === 'campus' ? 'university' : p.kind])
+        .sort((a, b) => Math.hypot(a.x - CENTER.x, a.z - CENTER.z) - Math.hypot(b.x - CENTER.x, b.z - CENTER.z))
+        .slice(0, 14);
+    const billboardGroup = new THREE.Group();
+    for (const spot of billboards) {
+        const sign = makeSign(spot.name, 20, 5.6, { bg: '#132a3d', bg2: '#1f4f6b' });
+        sign.position.set(spot.x, 12, spot.z);
+        sign.rotation.y = Math.random() * Math.PI * 2;
+        billboardGroup.add(sign);
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.5, 10, 0.5), new THREE.MeshLambertMaterial({ color: 0x55524c }));
+        leg.position.set(spot.x, 5, spot.z);
+        billboardGroup.add(leg);
+        addCollider(spot.x, spot.z, 2, 2);
+    }
+    group.add(billboardGroup);
+
+    // ---------------- نقطة البداية ----------------
+
+    let spawn = { x: CENTER.x, z: CENTER.z, a: 0 };
+    let bestScore = -1;
+    for (const road of ROADS) {
+        if (road.len < 140) continue;
+        const street = road.cls === 'residential' || road.cls === 'tertiary' || road.cls === 'secondary' || road.cls === 'unclassified';
+        if (!street || road.width > 18 || road.width < 5) continue;
+        const p = roadPoint(road, road.len / 2);
+        let near = 0;
+        for (const b of BUILDINGS) {
+            const d = Math.hypot(b.cx - p.x, b.cz - p.z);
+            if (d < 260) near += 1 - d / 260;
+        }
+        const score = near - Math.hypot(p.x - CENTER.x, p.z - CENTER.z) / 4000;
+        if (score > bestScore) {
+            bestScore = score;
+            spawn = p;
+        }
+    }
+    if (collide(spawn.x, spawn.z, 2.6)) {
+        let fixed = null;
+        for (const road of ROADS) {
+            if (road.len < 60) continue;
+            for (let s = 4; s < road.len; s += 6) {
+                const p = roadPoint(road, s);
+                if (!collide(p.x, p.z, 2.6)) {
+                    fixed = p;
+                    break;
+                }
+            }
+            if (fixed) break;
+        }
+        if (fixed) spawn = fixed;
     }
 
-    return { buildings: boxes, landmarks, group, collide, addCollider, parked, animators, bumps, palmCount: palms.length };
+    // ---------------- التحميل التدريجي ----------------
+
+    const view = { hi: 900, lo: 2600 };
+    const updateTiles = (px, pz) => {
+        for (const tile of tileList) {
+            const gap = Math.hypot(tile.cx - px, tile.cz - pz);
+            const near = gap < view.hi;
+            tile.hi.visible = near;
+            tile.lo.visible = !near && gap < view.lo;
+        }
+    };
+    updateTiles(spawn.x, spawn.z);
+
+    const setQuality = (level) => {
+        if (level === 'high') {
+            view.hi = 1200;
+            view.lo = 3400;
+            signs.visible = true;
+            palmCrowns.visible = true;
+            treeLeaves.visible = true;
+        } else if (level === 'mid') {
+            view.hi = 700;
+            view.lo = 2000;
+            signs.visible = true;
+            palmCrowns.visible = true;
+            treeLeaves.visible = true;
+        } else {
+            view.hi = 380;
+            view.lo = 1100;
+            signs.visible = false;
+            palmCrowns.visible = false;
+            treeLeaves.visible = false;
+        }
+    };
+
+    return {
+        buildings: BUILDINGS,
+        landmarks: landmarks.length > 3 ? landmarks : PLACES,
+        group: group,
+        collide: collide,
+        addCollider: addCollider,
+        parked: [],
+        animators: [],
+        bumps: [],
+        spawn: spawn,
+        updateTiles: updateTiles,
+        setQuality: setQuality,
+        stats: {
+            roads: ROADS.length,
+            roadKm: Math.round(ROADS.reduce((sum, r) => sum + r.len, 0) / 100) / 10,
+            buildings: BUILDINGS.length,
+            places: PLACES.length,
+            palms: palms.length,
+            trees: trees.length,
+            signs: signSpots.length,
+            tiles: tileList.length,
+        },
+    };
         }
