@@ -442,25 +442,56 @@ function asphaltTexture() {
 }
 
 function sidewalkTexture() {
+    // بلاط انترلوك رمادي فاتح زي أرصفة أكتوبر، قطع صغيرة متساوية تقريباً
     return canvasTexture(256, 256, (ctx, S) => {
-        noise(ctx, S, '#b8b2a6', 2400, 0.09);
-        const tile = S / 8;
-        for (let y = 0; y < 8; y++) {
-            for (let x = 0; x < 8; x++) {
-                ctx.fillStyle = `rgba(${Math.random() < 0.5 ? '255,255,255' : '90,86,80'},${Math.random() * 0.05})`;
-                ctx.fillRect(x * tile + 1, y * tile + 1, tile - 2, tile - 2);
+        ctx.fillStyle = '#b3ada1';
+        ctx.fillRect(0, 0, S, S);
+        noise(ctx, S, '#b3ada1', 5200, 0.10);
+        const cols = 8;
+        const rows = 20;
+        const cw = S / cols;
+        const ch = S / rows;
+        for (let y = 0; y < rows; y++) {
+            for (let x = 0; x < cols; x++) {
+                const shade = Math.random();
+                ctx.fillStyle = shade < 0.34
+                    ? 'rgba(196,190,180,0.22)'
+                    : shade < 0.68
+                        ? 'rgba(150,144,134,0.16)'
+                        : 'rgba(176,170,160,0.10)';
+                ctx.fillRect(x * cw + 0.6, y * ch + 0.6, cw - 1.2, ch - 1.2);
             }
         }
-        ctx.strokeStyle = 'rgba(108,102,94,0.22)';
-        ctx.lineWidth = 1;
-        for (let i = 0; i <= 8; i++) {
+        // بقع غبار وأوساخ خفيفة
+        for (let i = 0; i < 90; i++) {
+            const r = 6 + Math.random() * 26;
+            const gx = Math.random() * S;
+            const gy = Math.random() * S;
+            const grad = ctx.createRadialGradient(gx, gy, 1, gx, gy, r);
+            grad.addColorStop(0, Math.random() < 0.5 ? 'rgba(122,112,96,0.16)' : 'rgba(206,200,188,0.12)');
+            grad.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = grad;
+            ctx.fillRect(gx - r, gy - r, r * 2, r * 2);
+        }
+        // فواصل رقيقة
+        ctx.strokeStyle = 'rgba(120,114,104,0.16)';
+        ctx.lineWidth = 0.7;
+        for (let x = 0; x <= cols; x++) {
             ctx.beginPath();
-            ctx.moveTo(i * tile, 0);
-            ctx.lineTo(i * tile, S);
-            ctx.moveTo(0, i * tile);
-            ctx.lineTo(S, i * tile);
+            ctx.moveTo(x * cw, 0);
+            ctx.lineTo(x * cw, S);
             ctx.stroke();
         }
+        for (let y = 0; y <= rows; y++) {
+            ctx.beginPath();
+            ctx.moveTo(0, y * ch);
+            ctx.lineTo(S, y * ch);
+            ctx.stroke();
+        }
+        // شريط أوساخ عند حافة الرصيف
+        ctx.fillStyle = 'rgba(96,88,74,0.14)';
+        ctx.fillRect(0, 0, 3, S);
+        ctx.fillRect(S - 3, 0, 3, S);
     });
 }
 
@@ -1072,8 +1103,19 @@ export function buildCity(scene, textures) {
     const gctx = groundCanvas.getContext('2d');
     const gx = (x) => (x - EXTENT.minX + (gSpanX - (EXTENT.maxX - EXTENT.minX)) / 2) * gScale;
     const gz = (z) => (z - EXTENT.minZ + (gSpanZ - (EXTENT.maxZ - EXTENT.minZ)) / 2) * gScale;
-    gctx.fillStyle = '#a89b88';
+    gctx.fillStyle = '#a2967f';
     gctx.fillRect(0, 0, gW, gH);
+    // مساحات رملية وأرض فضاء بلونين عشان الأرض متبقاش لون واحد مسطح
+    for (let i = 0; i < 420; i++) {
+        const w = 60 + Math.random() * 320;
+        const h = 60 + Math.random() * 320;
+        const x = Math.random() * gW;
+        const y = Math.random() * gH;
+        gctx.fillStyle = Math.random() < 0.5 ? 'rgba(178,166,140,0.10)' : 'rgba(150,138,112,0.10)';
+        gctx.beginPath();
+        gctx.ellipse(x, y, w / 2, h / 2, Math.random() * Math.PI, 0, Math.PI * 2);
+        gctx.fill();
+    }
     for (let i = 0; i < 2600; i++) {
         const r = 6 + Math.random() * 70;
         const x = Math.random() * gW;
