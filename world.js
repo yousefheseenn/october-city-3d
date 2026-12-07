@@ -110,6 +110,14 @@ ROADS.forEach((road, index) => {
     }
 });
 
+const nodeWide = new Map();
+for (const road of ROADS) {
+    const key = nodeKey(road.pts[0][0], road.pts[0][1]);
+    const key2 = nodeKey(road.pts[road.pts.length - 1][0], road.pts[road.pts.length - 1][1]);
+    nodeWide.set(key, Math.max(nodeWide.get(key) || 0, road.width));
+    nodeWide.set(key2, Math.max(nodeWide.get(key2) || 0, road.width));
+}
+
 export function nextRoad(index, atEnd) {
     const road = ROADS[index];
     const p = atEnd ? road.pts[road.pts.length - 1] : road.pts[0];
@@ -173,9 +181,9 @@ function urbanGroundTexture() {
 
 function roadSurfaceTexture(lanes, oneway) {
     return canvasTexture(128, 256, (ctx, S, H) => {
-        ctx.fillStyle = '#44444b';
+        ctx.fillStyle = '#5c5c64';
         ctx.fillRect(0, 0, S, H);
-        noise(ctx, S, '#44444b', 5200, 0.16);
+        noise(ctx, S, '#5c5c64', 5200, 0.16);
         for (let i = 0; i < 14; i++) {
             const x = Math.random() * S;
             const y = Math.random() * H;
@@ -725,6 +733,26 @@ function roadNormals(pts) {
     return out;
 }
 
+function extendRoad(road, extra) {
+    const pts = road.pts;
+    const n = pts.length;
+    const out = [];
+    const d0x = pts[0][0] - pts[1][0];
+    const d0z = pts[0][1] - pts[1][1];
+    const l0 = Math.hypot(d0x, d0z) || 1;
+    out.push([pts[0][0] + (d0x / l0) * extra, pts[0][1] + (d0z / l0) * extra]);
+    for (let i = 0; i < n; i++) out.push(pts[i]);
+    const d1x = pts[n - 1][0] - pts[n - 2][0];
+    const d1z = pts[n - 1][1] - pts[n - 2][1];
+    const l1 = Math.hypot(d1x, d1z) || 1;
+    out.push([pts[n - 1][0] + (d1x / l1) * extra, pts[n - 1][1] + (d1z / l1) * extra]);
+    const cum = [0];
+    for (let i = 1; i < out.length; i++) {
+        cum.push(cum[i - 1] + Math.hypot(out[i][0] - out[i - 1][0], out[i][1] - out[i - 1][1]));
+    }
+    return { pts: out, cum: cum };
+}
+
 function pushRibbon(acc, pts, cum, offset, halfWidth, y, vScale) {
     const normals = roadNormals(pts);
     const n = pts.length;
@@ -942,14 +970,14 @@ export function buildCity(scene, textures) {
 
     const gSpanX = (EXTENT.maxX - EXTENT.minX) * 1.14;
     const gSpanZ = (EXTENT.maxZ - EXTENT.minZ) * 1.14;
-    const gW = 2048;
+    const gW = 3072;
     const gScale = gW / gSpanX;
     const gH = Math.max(8, Math.round(gSpanZ * gScale));
     const groundCanvas = canvas2d(gW, gH);
     const gctx = groundCanvas.getContext('2d');
     const gx = (x) => (x - EXTENT.minX + (gSpanX - (EXTENT.maxX - EXTENT.minX)) / 2) * gScale;
     const gz = (z) => (z - EXTENT.minZ + (gSpanZ - (EXTENT.maxZ - EXTENT.minZ)) / 2) * gScale;
-    gctx.fillStyle = '#c2ae8c';
+    gctx.fillStyle = '#b6a68c';
     gctx.fillRect(0, 0, gW, gH);
     for (let i = 0; i < 2600; i++) {
         const r = 6 + Math.random() * 70;
@@ -963,25 +991,42 @@ export function buildCity(scene, textures) {
         gctx.fillRect(x - r, y - r, r * 2, r * 2);
     }
     // قطع أراضي حول المباني
-    gctx.fillStyle = 'rgba(140,124,98,0.35)';
+    gctx.fillStyle = 'rgba(140,124,98,0.42)';
     for (const b of BUILDINGS) {
-        const pad = 6;
+        const pad = 16;
         gctx.fillRect(gx(b.minX - pad), gz(b.minZ - pad), Math.max(2, (b.maxX - b.minX + pad * 2) * gScale), Math.max(2, (b.maxZ - b.minZ + pad * 2) * gScale));
     }
     // شريط تنمية على طول الشوارع
     gctx.lineCap = 'round';
     gctx.lineJoin = 'round';
-    gctx.strokeStyle = 'rgba(176,160,128,0.62)';
-    for (const road of ROADS) {
-        if (road.len < 8) continue;
-        gctx.lineWidth = Math.max(2, road.width * gScale * 2.6);
+    // بقع أسفلت عند التقاطعات في الأرضية نفسها
+    gctx.fillStyle = '#5b5b62';
+    for (const [key, list] of nodes) {
+        if (list.length < 2) continue;
+        const parts = key.split(',');
+        const cx = parseInt(parts[0], 10);
+        const cz = parseInt(parts[1], 10);
+        let radius = 0;
+        for (const item of list) radius = Math.max(radius, ROADS[item.i].width);
+        radius = radius * 1.5 + 6;
         gctx.beginPath();
-        for (let i = 0; i < road.pts.length; i++) {
-            const p = road.pts[i];
-            if (i === 0) gctx.moveTo(gx(p[0]), gz(p[1]));
-            else gctx.lineTo(gx(p[0]), gz(p[1]));
+        gctx.arc(gx(cx), gz(cz), Math.max(2, radius * gScale), 0, Math.PI * 2);
+        gctx.fill();
+    }
+    // أسفلت مطلي على الأرضية: بيسد أي فراغ بين أسطح الشوارع
+    for (const pass of [{ color: 'rgba(140,126,102,0.30)', mul: 9 }, { color: 'rgba(150,136,110,0.55)', mul: 3.4 }, { color: '#5b5b62', mul: 1.06 }]) {
+        gctx.strokeStyle = pass.color;
+        for (const road of ROADS) {
+            if (road.len < 8) continue;
+            gctx.lineWidth = Math.max(1.6, road.width * gScale * pass.mul);
+            gctx.beginPath();
+            for (let i = 0; i < road.pts.length; i++) {
+                const p = road.pts[i];
+                if (i === 0) gctx.moveTo(gx(p[0]), gz(p[1]));
+                else gctx.lineTo(gx(p[0]), gz(p[1]));
+            }
+            gctx.stroke();
         }
-        gctx.stroke();
     }
     const groundTex = new THREE.CanvasTexture(groundCanvas);
     groundTex.colorSpace = THREE.SRGBColorSpace;
@@ -1009,11 +1054,16 @@ export function buildCity(scene, textures) {
             roadAccs.set(key, acc);
         }
         const half = road.width / 2;
-        pushRibbon(acc, road.pts, road.cum, 0, half, 0.02, 12);
+        const k0 = nodeKey(road.pts[0][0], road.pts[0][1]);
+        const k1 = nodeKey(road.pts[road.pts.length - 1][0], road.pts[road.pts.length - 1][1]);
+        const wide = Math.max(nodeWide.get(k0) || road.width, nodeWide.get(k1) || road.width);
+        const ext = extendRoad(road, Math.max(half, wide / 2 + 4));
+        pushRibbon(acc, ext.pts, ext.cum, 0, half, 0.02, 12);
         const walkable = road.cls !== 'service' && road.cls !== 'track' && road.cls !== 'pedestrian' && road.cls !== 'motorway' && road.cls !== 'trunk';
         if (walkable && road.width < 30) {
-            pushRibbon(sidewalkAcc, road.pts, road.cum, half + SIDEWALK / 2, SIDEWALK / 2, 0.16, 6);
-            pushRibbon(sidewalkAcc, road.pts, road.cum, -(half + SIDEWALK / 2), SIDEWALK / 2, 0.16, 6);
+            const wOff = half + SIDEWALK / 2 - 0.35;
+            pushRibbon(sidewalkAcc, ext.pts, ext.cum, wOff, SIDEWALK / 2, 0.13, 6);
+            pushRibbon(sidewalkAcc, ext.pts, ext.cum, -wOff, SIDEWALK / 2, 0.13, 6);
         }
     }
 
@@ -1049,13 +1099,13 @@ export function buildCity(scene, textures) {
         const cz = parseInt(parts[1], 10);
         let radius = 0;
         for (const item of list) radius = Math.max(radius, ROADS[item.i].width / 2);
-        radius += 1.4;
+        radius += 4.6;
         const base = discPos.length / 3;
-        discPos.push(cx, 0.045, cz);
+        discPos.push(cx, 0.03, cz);
         discUv.push(0.5, 0.5);
         for (let i = 0; i <= SEG; i++) {
             const a = (i / SEG) * Math.PI * 2;
-            discPos.push(cx + Math.cos(a) * radius, 0.045, cz + Math.sin(a) * radius);
+            discPos.push(cx + Math.cos(a) * radius, 0.03, cz + Math.sin(a) * radius);
             discUv.push(0.5 + Math.cos(a) * 0.5, 0.5 + Math.sin(a) * 0.5);
         }
         for (let i = 1; i <= SEG; i++) discIdx.push(base, base + i + 1, base + i);
@@ -1065,7 +1115,7 @@ export function buildCity(scene, textures) {
     discGeo.setAttribute('uv', new THREE.Float32BufferAttribute(discUv, 2));
     discGeo.setIndex(discIdx);
     discGeo.computeVertexNormals();
-    const discs = new THREE.Mesh(discGeo, new THREE.MeshLambertMaterial({ map: plainAsphalt, color: 0xb9b9bd, side: THREE.DoubleSide }));
+    const discs = new THREE.Mesh(discGeo, new THREE.MeshLambertMaterial({ map: plainAsphalt, side: THREE.DoubleSide }));
     discs.receiveShadow = true;
     group.add(discs);
 
@@ -1288,6 +1338,37 @@ export function buildCity(scene, textures) {
     }
     group.add(billboardGroup);
 
+    // ---------------- ظلال المباني ----------------
+
+    const SHX = -0.732;
+    const SHZ = 0.659;
+    const shPos = [];
+    const shIdx = [];
+    for (const b of BUILDINGS) {
+        const t = b.h;
+        const tx = SHX * t;
+        const tz = SHZ * t;
+        const pts = b.pts;
+        for (let i = 0; i < pts.length; i++) {
+            const p0 = pts[i];
+            const p1 = pts[(i + 1) % pts.length];
+            const base = shPos.length / 3;
+            shPos.push(p0[0], 0, p0[1], p1[0], 0, p1[1], p1[0] + tx, 0, p1[1] + tz, p0[0] + tx, 0, p0[1] + tz);
+            shIdx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+        }
+    }
+    const shGeo = new THREE.BufferGeometry();
+    shGeo.setAttribute('position', new THREE.Float32BufferAttribute(shPos, 3));
+    shGeo.setIndex(shIdx);
+    shGeo.computeVertexNormals();
+    const shadows = new THREE.Mesh(
+        shGeo,
+        new THREE.MeshBasicMaterial({ color: 0x1a2430, transparent: true, opacity: 0.34, depthWrite: false, side: THREE.DoubleSide })
+    );
+    shadows.position.y = 0.055;
+    shadows.renderOrder = 2;
+    group.add(shadows);
+
     // ---------------- نقطة البداية ----------------
 
     let spawn = { x: CENTER.x, z: CENTER.z, a: 0 };
@@ -1382,4 +1463,4 @@ export function buildCity(scene, textures) {
             tiles: tileList.length,
         },
     };
-        }
+                }
