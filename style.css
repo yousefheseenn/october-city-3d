@@ -247,3 +247,120 @@ html, body {
     pointer-events: none;
     direction: ltr;
 }
+
+/* ---- سلاح ونزول على الرجل ---- */
+
+.chip-weapon {
+    background: rgba(38, 52, 78, 0.86);
+    border-color: rgba(150, 190, 255, 0.35);
+    font-size: 12px;
+    font-weight: 700;
+    padding: 7px 11px;
+}
+
+.action-stack {
+    position: absolute;
+    inset-inline-start: 14px;
+    bottom: calc(96px + env(safe-area-inset-bottom));
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+}
+
+.action-row { display: flex; gap: 8px; }
+
+.pad-fire {
+    width: 78px;
+    height: 62px;
+    font-size: 15px;
+    background: rgba(176, 52, 44, 0.72);
+    border-color: rgba(255, 170, 150, 0.45);
+}
+
+.pad-fire:active, .pad-fire.is-down {
+    background: rgba(226, 74, 60, 0.95);
+    transform: scale(0.96);
+}
+
+.pad-small {
+    width: 62px;
+    height: 48px;
+    font-size: 13px;
+    border-radius: 14px;
+}
+
+.pad-small.is-ready {
+    background: rgba(52, 148, 113, 0.8);
+    border-color: rgba(130, 235, 190, 0.6);
+}
+
+.wheel {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(8, 10, 14, 0.72);
+    z-index: 25;
+}
+
+.wheel-panel {
+    background: rgba(20, 23, 30, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 22px;
+    padding: 18px 18px 14px;
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
+    min-width: 250px;
+}
+
+.wheel-title {
+    color: #fff;
+    font-size: 14px;
+    font-weight: 800;
+    text-align: center;
+    margin-bottom: 12px;
+}
+
+.wheel-list { display: flex; flex-direction: column; gap: 8px; }
+
+.wheel-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 14px;
+    border-radius: 14px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(38, 43, 54, 0.9);
+    color: #fff;
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.wheel-item.is-active {
+    background: rgba(52, 148, 113, 0.85);
+    border-color: rgba(140, 240, 195, 0.6);
+}
+
+.wheel-icon { font-size: 18px; }
+
+.wheel-hint {
+    margin-top: 12px;
+    text-align: center;
+    font-size: 10px;
+    color: rgba(240, 238, 230, 0.55);
+}
+
+@media (max-width: 380px) {
+    .action-stack { bottom: calc(88px + env(safe-area-inset-bottom)); }
+    .pad-fire { width: 70px; height: 56px; }
+    .pad-small { width: 56px; height: 44px; }
+}
+
+.arrow.is-foot {
+    bottom: 46%;
+    font-size: 26px;
+    opacity: 0.85;
+}
