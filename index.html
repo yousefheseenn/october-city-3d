@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <meta name="theme-color" content="#15171d" />
 <title>أكتوبر سيتي 3D - سواقة في مدينة 6 أكتوبر</title>
-<link rel="stylesheet" href="style.css?v=20261207b" />
+<link rel="stylesheet" href="style.css?v=20261207c" />
 </head>
 <body>
 <div id="app">
@@ -15,7 +15,7 @@
         <div class="hud-top">
             <div class="chip"><span id="cash" class="chip-value">0</span><span class="chip-label">جنيه</span></div>
             <div class="chip"><span id="speed" class="chip-value">0</span><span class="chip-label">كم/س</span></div>
-            <div id="wanted" class="chip chip-wanted hidden"><span id="stars" class="stars"></span></div>
+            <div id="weapon" class="chip chip-weapon hidden">✊ إيدين</div>
             <div class="hud-buttons">
                 <button type="button" id="qualityBtn" class="mini-btn mini-btn-wide">جرافيكس: عالي</button>
                 <button type="button" id="mapBtn" class="mini-btn" aria-label="الخريطة">🗺</button>
@@ -35,6 +35,13 @@
     </div>
 
     <div id="controls">
+        <div class="action-stack">
+            <button type="button" id="fireBtn" class="pad pad-fire" aria-label="اضرب">اضرب</button>
+            <div class="action-row">
+                <button type="button" id="weaponBtn" class="pad pad-small" aria-label="السلاح">سلاح</button>
+                <button type="button" id="vehicleBtn" class="pad pad-small" aria-label="نزول من العربية">نزول</button>
+            </div>
+        </div>
         <div class="pad-group">
             <button type="button" class="pad" data-key="left" aria-label="شمال">◀</button>
             <button type="button" class="pad" data-key="right" aria-label="يمين">▶</button>
@@ -42,6 +49,14 @@
         <div class="pad-group">
             <button type="button" class="pad pad-brake" data-key="brake" aria-label="فرامل">فرامل</button>
             <button type="button" class="pad pad-gas" data-key="gas" aria-label="بنزين">بنزين</button>
+        </div>
+    </div>
+
+    <div id="weaponWheel" class="wheel hidden">
+        <div class="wheel-panel">
+            <div class="wheel-title">اختار سلاح</div>
+            <div id="weaponList" class="wheel-list"></div>
+            <div class="wheel-hint">١ ٢ ٣ ٤ على الكيبورد · أو المس السلاح</div>
         </div>
     </div>
 
@@ -56,7 +71,7 @@
             <h1>أكتوبر سيتي 3D</h1>
             <p>شوارع 6 أكتوبر الحقيقية من خريطة OpenStreetMap: 946 شارع بطول 326 كم، ومباني بحدودها الحقيقية، وأسماء الشوارع بلافتاتها، عربيات ماشية وواقفة، وناس على الرصيف، ومشاوير توصيل بفلوس.</p>
             <button type="button" id="start">ابدأ السواقة</button>
-            <div class="cover-hint">بنزين وفرامل على اليمين · دركسيون على الشمال · 🗺 للخريطة</div>
+            <div class="cover-hint">بنزين وفرامل على اليمين · دركسيون على الشمال · نزول عشان تنزل تمشي على رجلك وتستخدم السلاح · 🗺 للخريطة</div>
         </div>
     </div>
 
@@ -67,6 +82,6 @@
     window.addEventListener('error', function (event) { window.__errors.push(String(event.message || event.error)); document.getElementById('errors').textContent = window.__errors.join(' | '); });
     window.addEventListener('unhandledrejection', function (event) { window.__errors.push('promise: ' + String(event.reason)); document.getElementById('errors').textContent = window.__errors.join(' | '); });
 </script>
-<script type="module" src="game.js?v=20261207b"></script>
+<script type="module" src="game.js?v=20261207c"></script>
 </body>
 </html>
