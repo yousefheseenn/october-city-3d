@@ -62,14 +62,6 @@ function noise(ctx, size, base, amount, alpha) {
 export function makeTextures() {
     const asphalt = makeCanvas(256, (ctx, size) => {
         noise(ctx, size, '#2f2e34', 9000, 0.18);
-        ctx.strokeStyle = 'rgba(0,0,0,0.25)';
-        ctx.lineWidth = 2;
-        for (let i = 0; i < 6; i++) {
-            ctx.beginPath();
-            ctx.moveTo(Math.random() * size, 0);
-            ctx.lineTo(Math.random() * size, size);
-            ctx.stroke();
-        }
     });
     asphalt.repeat.set(160, 160);
 
@@ -121,20 +113,20 @@ export function makeTextures() {
 
 const BUILDING_TINTS = [0xd8cec1, 0xc9bda9, 0xe2d9cc, 0xbfb4a4, 0xd2c8bb, 0xc4b7a6];
 
-function scaleBoxUV(geometry, w, h, d) {
+function scaleBoxUV(geometry, w, h, d, textureTop) {
     const uv = geometry.attributes.uv;
     const scale = [
         [d / 13, h / 7],
         [d / 13, h / 7],
-        [0, 0],
-        [0, 0],
+        textureTop ? [w / 13, d / 13] : [0, 0],
+        textureTop ? [w / 13, d / 13] : [0, 0],
         [w / 13, h / 7],
         [w / 13, h / 7],
     ];
     for (let face = 0; face < 6; face++) {
         for (let v = 0; v < 4; v++) {
             const index = face * 4 + v;
-            if (face === 2 || face === 3) {
+            if ((face === 2 || face === 3) && !textureTop) {
                 uv.setXY(index, 0.03, 0.03);
             } else {
                 uv.setXY(index, uv.getX(index) * scale[face][0], uv.getY(index) * scale[face][1]);
@@ -184,7 +176,7 @@ export function buildCity(scene, textures) {
             const isSquare = kind === 'square';
 
             const platformGeo = new THREE.BoxGeometry(BLOCK_SIZE, 0.5, BLOCK_SIZE);
-            scaleBoxUV(platformGeo, BLOCK_SIZE, 0.5, BLOCK_SIZE);
+            scaleBoxUV(platformGeo, BLOCK_SIZE, 0.5, BLOCK_SIZE, true);
             const platform = new THREE.Mesh(platformGeo, isPark ? grassMat : sidewalkMat);
             platform.position.set(center.x, 0.25, center.z);
             group.add(platform);
@@ -375,4 +367,4 @@ export function makeLabel(text, color) {
     const sprite = new THREE.Sprite(material);
     sprite.scale.set(26, 6.5, 1);
     return sprite;
-      }
+}
