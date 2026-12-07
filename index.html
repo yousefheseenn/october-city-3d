@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
-<meta name="theme-color" content="#1b1a1c" />
+<meta name="theme-color" content="#15171d" />
 <title>أكتوبر سيتي 3D - سواقة في مدينة 6 أكتوبر</title>
 <link rel="stylesheet" href="style.css" />
 </head>
@@ -14,14 +14,21 @@
     <div id="hud">
         <div class="hud-top">
             <div class="chip"><span id="cash" class="chip-value">0</span><span class="chip-label">جنيه</span></div>
-            <div class="chip"><span class="chip-label">سرعة</span><span id="speed" class="chip-value">0</span></div>
+            <div class="chip"><span id="speed" class="chip-value">0</span><span class="chip-label">كم/س</span></div>
             <div id="wanted" class="chip chip-wanted hidden"><span id="stars" class="stars"></span></div>
+            <div class="hud-buttons">
+                <button type="button" id="mapBtn" class="mini-btn" aria-label="الخريطة">🗺</button>
+                <button type="button" id="muteBtn" class="mini-btn" aria-label="الصوت">🔊</button>
+            </div>
         </div>
-        <div id="mission" class="mission">
+        <div class="mission">
             <div id="missionText" class="mission-text">استلم الطلب</div>
             <div class="mission-meta"><span id="target">0 م</span><span class="dot">·</span><span id="clock">60 ثانية</span><span class="dot">·</span><span id="area">أكتوبر</span></div>
+            <div class="mission-track"><div id="missionBar" class="mission-fill"></div></div>
         </div>
         <div id="toast" class="toast hidden"></div>
+        <canvas id="minimap" width="300" height="300" class="minimap"></canvas>
+        <div id="arrow" class="arrow hidden">▲</div>
         <div id="speedlines" class="speedlines"></div>
     </div>
 
@@ -36,13 +43,18 @@
         </div>
     </div>
 
+    <div id="mapOverlay" class="map-overlay hidden">
+        <canvas id="bigmap"></canvas>
+        <button type="button" id="mapClose" class="map-close">اقفل الخريطة</button>
+    </div>
+
     <div id="cover" class="cover">
         <div class="cover-card">
             <div class="cover-kicker">لعبة سواقة في المتصفح</div>
             <h1>أكتوبر سيتي 3D</h1>
-            <p>شوارع مدينة 6 أكتوبر بمبانيها، عربيات وناس، مشاوير توصيل بفلوس، وشرطة لو خبطت حد.</p>
+            <p>مدينة 6 أكتوبر كاملة: مول العرب ومول مصر ودريم لاند والجامعة وميدان الحصري، شوارع بنور وعلامات، عربيات ماشية وواقفة، وناس على الرصيف، ومشاوير توصيل بفلوس.</p>
             <button type="button" id="start">ابدأ السواقة</button>
-            <div class="cover-hint">بنزين وفرامل على اليمين · دركسيون على الشمال</div>
+            <div class="cover-hint">بنزين وفرامل على اليمين · دركسيون على الشمال · 🗺 للخريطة</div>
         </div>
     </div>
 
