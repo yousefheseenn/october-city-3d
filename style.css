@@ -235,17 +235,34 @@ html, body {
 
 .attribution {
     position: absolute;
-    left: 50%;
-    bottom: 3px;
-    transform: translateX(-50%);
-    text-align: center;
-    white-space: nowrap;
-    font-size: 9px;
-    line-height: 1.2;
-    color: rgba(240, 238, 230, 0.62);
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
-    pointer-events: none;
+    inset-inline-start: 10px;
+    top: 162px;
+    width: 148px;
+    overflow-wrap: anywhere;
+    padding: 5px 9px;
+    border-radius: 10px;
+    background: rgba(10, 12, 16, 0.66);
+    backdrop-filter: blur(4px);
+    font-size: 10.5px;
+    line-height: 1.35;
+    text-align: start;
+    white-space: normal;
+    pointer-events: auto;
     direction: ltr;
+    z-index: 6;
+}
+
+.attribution a {
+    color: rgba(248, 245, 238, 0.95);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    pointer-events: auto;
+}
+
+.attribution a:active { color: #8ff0c4; }
+
+@media (max-width: 380px) {
+    .attribution { top: 148px; width: 126px; font-size: 10px; }
 }
 
 /* ---- سلاح ونزول على الرجل ---- */
