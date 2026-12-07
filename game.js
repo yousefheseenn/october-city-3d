@@ -441,8 +441,8 @@ function say(text, seconds) {
 }
 
 function crime(amount) {
-    state.wanted = Math.min(5, state.wanted + (amount || 1));
-    state.lastCrime = state.time;
+    // الشرطة اتشالت بطلب صاحب اللعبة: مفيش مطلوب ولا مطاردة ولا غرامات
+    state.wanted = 0;
 }
 
 const input = { gas: false, brake: false, left: false, right: false };
@@ -584,7 +584,7 @@ function updateTraffic(dt) {
                 if (Math.abs(player.speed) > 5) {
                     crime(1);
                     crashSound(18);
-                    say('خبطت عربية، خد بالك من الشرطة', 2.2);
+                    say('خبطت عربية', 1.6);
                 }
             }
             if (gap > 720) {
@@ -692,91 +692,16 @@ function updatePeds(dt) {
 }
 
 function updatePolice(dt) {
-    const target = Math.max(2, Math.min(state.wanted, 3));
-    while (police.length < target) {
-        const unit = makePolice();
-        const spot = roadSpawn(player.x, player.z, 300);
-        unit.x = spot.x;
-        unit.z = spot.z;
-        unit.a = spot.a;
-        unit.patrol = null;
-        police.push(unit);
-    }
-    while (police.length > target) {
+    // مفيش بوليس في اللعبة
+    while (police.length > 0) {
         const unit = police.pop();
         scene.remove(unit.group);
-    }
-    const flash = Math.floor(state.time * 6) % 2 === 0;
-    const chasing = state.wanted > 0;
-    for (const unit of police) {
-        let tx = player.x;
-        let tz = player.z;
-        if (!chasing) {
-            if (!unit.patrol || Math.hypot(unit.patrol.x - unit.x, unit.patrol.z - unit.z) < 28) {
-                const spot = roadSpawn(player.x, player.z, 340);
-                unit.patrol = { x: spot.x, z: spot.z };
-            }
-            tx = unit.patrol.x;
-            tz = unit.patrol.z;
-        }
-        const desired = Math.atan2(tx - unit.x, tz - unit.z);
-        let diff = desired - unit.a;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        unit.a += Math.max(-2.2 * dt, Math.min(2.2 * dt, diff));
-        const distance = Math.hypot(player.x - unit.x, player.z - unit.z);
-        const cruise = chasing ? (distance > 30 ? 36 : 21) : 13;
-        unit.speed += (cruise - unit.speed) * Math.min(1, dt * 2);
-        const dx = Math.sin(unit.a) * unit.speed * dt;
-        const dz = Math.cos(unit.a) * unit.speed * dt;
-        let moved = false;
-        if (!blocked(unit.x + dx, unit.z, 1.9)) {
-            unit.x += dx;
-            moved = true;
-        }
-        if (!blocked(unit.x, unit.z + dz, 1.9)) {
-            unit.z += dz;
-            moved = true;
-        }
-        unit.stuck = moved ? 0 : unit.stuck + dt;
-        if (unit.stuck > 1.2) {
-            unit.a += 1.6;
-            unit.stuck = 0;
-        }
-        unit.group.position.set(unit.x, 0, unit.z);
-        unit.group.rotation.y = unit.a;
-        for (const wheel of unit.wheels) wheel.rotation.x = state.time * 9;
-        unit.red.material.color.setHex(flash ? 0xff2d3a : 0x5a1015);
-        unit.blue.material.color.setHex(flash ? 0x1a2f6b : 0x2d6bff);
-        unit.tailMat.color.setHex(0xff3b30);
-
-        if (chasing && distance < 6) {
-            if (Math.abs(player.speed) < 6) {
-                state.bustTimer += dt;
-                if (state.bustTimer > 0.8) bust();
-            } else {
-                state.bustTimer = 0;
-                crime(1);
-                player.speed *= 0.8;
-            }
-        }
     }
 }
 
 function bust() {
-    const fine = Math.min(state.cash, 150);
-    state.cash -= fine;
     state.wanted = 0;
     state.bustTimer = 0;
-    state.lastCrime = state.time;
-    for (const unit of police) scene.remove(unit.group);
-    police.length = 0;
-    player.x = city.spawn.x;
-    player.z = city.spawn.z;
-    player.a = city.spawn.a;
-    player.speed = 0;
-    say(fine > 0 ? 'اتقبض عليك، غرامة ' + fine + ' جنيه' : 'اتقبض عليك، المرة الجاية خد بالك', 3.2);
-    state.nextMission = state.time + 1;
 }
 
 function updateMission(dt) {
@@ -923,12 +848,7 @@ function updateHud(dt) {
     hudClock = 0;
     cashEl.textContent = String(state.cash);
     speedEl.textContent = String(Math.round(Math.abs(player.speed) * 3.6));
-    if (state.wanted > 0) {
-        wantedEl.classList.remove('hidden');
-        starsEl.textContent = '★'.repeat(state.wanted);
-    } else {
-        wantedEl.classList.add('hidden');
-    }
+    wantedEl.classList.add('hidden');
     const mission = state.mission;
     if (mission && state.nextMission === 0) {
         const target = mission.phase === 'pickup' ? mission.from : mission.to;
@@ -1395,11 +1315,6 @@ function frame() {
         updatePolice(dt);
         updateMission(dt);
         city.updateTiles(player.x, player.z);
-        if (state.wanted > 0 && state.time - state.lastCrime > 24) {
-            state.wanted -= 1;
-            state.lastCrime = state.time;
-            if (state.wanted === 0) say('الشرطة بطلت تدور عليك', 2.4);
-        }
         if (Math.abs(player.speed) > 40) shake = Math.min(0.5, shake + dt * 0.6);
     } else if (audio.engineGain && audio.ctx) {
         audio.engineGain.gain.setTargetAtTime(0, audio.ctx.currentTime, 0.1);
