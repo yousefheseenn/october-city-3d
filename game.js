@@ -692,13 +692,14 @@ function updatePeds(dt) {
 }
 
 function updatePolice(dt) {
-    const target = Math.min(state.wanted, 3);
+    const target = Math.max(2, Math.min(state.wanted, 3));
     while (police.length < target) {
         const unit = makePolice();
-        const angle = Math.random() * Math.PI * 2;
-        unit.x = player.x + Math.cos(angle) * 220;
-        unit.z = player.z + Math.sin(angle) * 220;
-        unit.a = Math.atan2(player.x - unit.x, player.z - unit.z);
+        const spot = roadSpawn(player.x, player.z, 300);
+        unit.x = spot.x;
+        unit.z = spot.z;
+        unit.a = spot.a;
+        unit.patrol = null;
         police.push(unit);
     }
     while (police.length > target) {
@@ -706,15 +707,26 @@ function updatePolice(dt) {
         scene.remove(unit.group);
     }
     const flash = Math.floor(state.time * 6) % 2 === 0;
+    const chasing = state.wanted > 0;
     for (const unit of police) {
-        const desired = Math.atan2(player.x - unit.x, player.z - unit.z);
+        let tx = player.x;
+        let tz = player.z;
+        if (!chasing) {
+            if (!unit.patrol || Math.hypot(unit.patrol.x - unit.x, unit.patrol.z - unit.z) < 28) {
+                const spot = roadSpawn(player.x, player.z, 340);
+                unit.patrol = { x: spot.x, z: spot.z };
+            }
+            tx = unit.patrol.x;
+            tz = unit.patrol.z;
+        }
+        const desired = Math.atan2(tx - unit.x, tz - unit.z);
         let diff = desired - unit.a;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
         unit.a += Math.max(-2.2 * dt, Math.min(2.2 * dt, diff));
         const distance = Math.hypot(player.x - unit.x, player.z - unit.z);
-        const wanted = distance > 30 ? 36 : 21;
-        unit.speed += (wanted - unit.speed) * Math.min(1, dt * 2);
+        const cruise = chasing ? (distance > 30 ? 36 : 21) : 13;
+        unit.speed += (cruise - unit.speed) * Math.min(1, dt * 2);
         const dx = Math.sin(unit.a) * unit.speed * dt;
         const dz = Math.cos(unit.a) * unit.speed * dt;
         let moved = false;
@@ -738,7 +750,7 @@ function updatePolice(dt) {
         unit.blue.material.color.setHex(flash ? 0x1a2f6b : 0x2d6bff);
         unit.tailMat.color.setHex(0xff3b30);
 
-        if (distance < 6) {
+        if (chasing && distance < 6) {
             if (Math.abs(player.speed) < 6) {
                 state.bustTimer += dt;
                 if (state.bustTimer > 0.8) bust();
