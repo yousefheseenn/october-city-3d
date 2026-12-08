@@ -1,5 +1,5 @@
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js';
-import { HALF, CITY, ROAD_HALF, EXTENT, CENTER, ROADS, buildCity, makeTextures, mergeGeoms, nextRoad, roadPoint } from './world.js?v=20261207d';
+import { HALF, CITY, ROAD_HALF, EXTENT, CENTER, ROADS, buildCity, makeTextures, mergeGeoms, nextRoad, roadPoint } from './world.js?v=20261208a';
 
 const canvas = document.getElementById('scene');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -337,7 +337,7 @@ const parkedRim = dyn(new THREE.InstancedMesh(CAR.rim, new THREE.MeshPhongMateri
 
 // ---------------- المشاة ----------------
 
-const PEDS = 170;
+const PEDS = 240;
 const pedTorso = dyn(new THREE.InstancedMesh(new THREE.CylinderGeometry(0.26, 0.31, 0.95, 6), new THREE.MeshLambertMaterial({ color: 0xffffff }), PEDS));
 const pedHead = dyn(new THREE.InstancedMesh(new THREE.SphereGeometry(0.23, 8, 6), new THREE.MeshLambertMaterial({ color: 0xa07a5c }), PEDS));
 const pedLegs = dyn(new THREE.InstancedMesh(new THREE.BoxGeometry(0.17, 0.78, 0.19), new THREE.MeshLambertMaterial({ color: 0x2b2f38 }), PEDS * 2));
@@ -793,10 +793,64 @@ function exitCar() {
     say('نزلت من العربية · زر السلاح يغيّر السلاح', 2.6);
 }
 
-function enterCar() {
+function nearestVehicle() {
     const carPos = playerCar.group.position;
-    if (Math.hypot(carPos.x - player.x, carPos.z - player.z) > 4.4) {
-        say('قرب من العربية الأول', 1.8);
+    const ownDist = Math.hypot(carPos.x - player.x, carPos.z - player.z);
+    let best = null;
+    let bestDist = ownDist <= 4.4 ? ownDist : Infinity;
+    for (const item of traffic) {
+        if (item.knocked > 0) continue;
+        const d = Math.hypot(item.x - player.x, item.z - player.z);
+        if (d < 4.6 && d < bestDist) {
+            bestDist = d;
+            best = item;
+        }
+    }
+    if (best) return { kind: 'traffic', item: best, dist: bestDist };
+    if (ownDist <= 4.4) return { kind: 'own', item: null, dist: ownDist };
+    return { kind: null, item: null, dist: ownDist };
+}
+
+function stealCar(item) {
+    const sx = item.x;
+    const sz = item.z;
+    const sa = item.a;
+    const spot = roadSpawn(item.x, item.z, 700);
+    item.road = spot.road;
+    item.ri = spot.ri;
+    item.s = spot.s;
+    item.dir = spot.dir;
+    item.lane = spot.lane;
+    item.x = spot.x;
+    item.z = spot.z;
+    item.a = spot.a;
+    item.knocked = 0;
+    playerCar.group.position.set(sx, 0, sz);
+    playerCar.group.rotation.y = sa;
+    playerCar.bodyMat.color.setHex(item.color);
+    player.x = sx;
+    player.z = sz;
+    player.a = sa;
+    state.onFoot = false;
+    state.firing = false;
+    state.aiming = false;
+    hero.group.visible = false;
+    player.speed = 0;
+    camYaw = player.a;
+    updateVehicleButton();
+    chime(520);
+    say('سرقت العربية', 2.2);
+}
+
+function enterCar() {
+    const near = nearestVehicle();
+    if (near.kind === 'traffic') {
+        stealCar(near.item);
+        return;
+    }
+    const carPos = playerCar.group.position;
+    if (near.kind !== 'own') {
+        say('قرب من عربية الأول', 1.8);
         return;
     }
     state.onFoot = false;
@@ -819,10 +873,9 @@ function updateVehicleButton() {
         vehicleBtn.classList.remove('is-ready');
         return;
     }
-    const carPos = playerCar.group.position;
-    const near = Math.hypot(carPos.x - player.x, carPos.z - player.z) < 4.4;
-    vehicleBtn.textContent = near ? 'طلوع' : 'نزول';
-    vehicleBtn.classList.toggle('is-ready', near);
+    const near = nearestVehicle();
+    vehicleBtn.textContent = near.kind === 'traffic' ? 'سرقة' : near.kind === 'own' ? 'طلوع' : 'نزول';
+    vehicleBtn.classList.toggle('is-ready', near.kind !== null);
 }
 
 function updateOnFoot(dt) {
@@ -1723,7 +1776,7 @@ function applyQuality() {
     scene.fog.far = low ? 520 : high ? 1700 : 1000;
     renderer.setPixelRatio(low ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.setSize(window.innerWidth, window.innerHeight);
-    pedTorso.count = low ? 40 : high ? PEDS : 110;
+    pedTorso.count = low ? 70 : high ? PEDS : 165;
     pedHead.count = pedTorso.count;
     pedLegs.count = pedTorso.count * 2;
     if (qualityEl) qualityEl.textContent = QUALITY_LABEL[quality];
@@ -1882,4 +1935,4 @@ function frame() {
 }
 requestAnimationFrame(frame);
 
-window.__game = { state, player, foot, hero, WEAPONS, input, police, traffic, peds, city, camera, renderer, scene, THREE, drawBigMap, mapOverlay, applyQuality, setQuality: (q) => { quality = q; applyQuality(); }, toggleVehicle, setWeapon, shoot, getWeapon: () => WEAPONS[weaponIndex] };
+window.__game = { state, player, foot, hero, WEAPONS, input, police, traffic, peds, city, camera, renderer, scene, THREE, drawBigMap, mapOverlay, applyQuality, setQuality: (q) => { quality = q; applyQuality(); }, toggleVehicle, setWeapon, shoot, getWeapon: () => WEAPONS[weaponIndex], nearestVehicle, stealCar };
