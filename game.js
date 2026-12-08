@@ -1,5 +1,5 @@
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js';
-import { HALF, CITY, ROAD_HALF, EXTENT, CENTER, ROADS, buildCity, makeTextures, mergeGeoms, nextRoad, roadPoint } from './world.js?v=20261208c';
+import { HALF, CITY, ROAD_HALF, EXTENT, CENTER, ROADS, buildCity, makeTextures, mergeGeoms, nextRoad, roadPoint } from './world.js?v=20261208d';
 
 const canvas = document.getElementById('scene');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
