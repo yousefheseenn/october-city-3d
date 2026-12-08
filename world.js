@@ -495,6 +495,18 @@ function sidewalkTexture() {
     });
 }
 
+function zebraTexture() {
+    return canvasTexture(128, 128, (ctx, S) => {
+        ctx.clearRect(0, 0, S, S);
+        const bars = 7;
+        const slot = S / bars;
+        ctx.fillStyle = 'rgba(238,236,228,0.9)';
+        for (let i = 0; i < bars; i++) {
+            ctx.fillRect(i * slot + slot * 0.22, 0, slot * 0.5, S);
+        }
+    });
+}
+
 function grassTexture() {
     return canvasTexture(256, 256, (ctx, S) => {
         noise(ctx, S, '#5c7a45', 5000, 0.32);
@@ -1505,6 +1517,114 @@ export function buildCity(scene, textures) {
     discs.receiveShadow = true;
     group.add(discs);
 
+    // ---------------- ممرات المشاة وإشارات المرور ----------------
+
+    const pushQuadXZ = (acc, cx, cz, ux, uz, width, depth, y, uRepeat, vRepeat) => {
+        const ax = -uz;
+        const az = ux;
+        const hw = width / 2;
+        const hd = depth / 2;
+        const base = acc.pos.length / 3;
+        acc.pos.push(
+            cx - ax * hw - ux * hd, y, cz - az * hw - uz * hd,
+            cx - ax * hw + ux * hd, y, cz - az * hw + uz * hd,
+            cx + ax * hw + ux * hd, y, cz + az * hw + uz * hd,
+            cx + ax * hw - ux * hd, y, cz + az * hw - uz * hd
+        );
+        for (let i = 0; i < 4; i++) acc.nor.push(0, 1, 0);
+        const uR = uRepeat || 1;
+        const vR = vRepeat || 1;
+        acc.uv.push(0, 0, 0, vR, uR, vR, uR, 0);
+        acc.idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
+    };
+
+    const crossAcc = makeAcc();
+    const lightSpots = [];
+    let crosswalks = 0;
+    const usedNodes = new Set();
+    for (const road of ROADS) {
+        if (road.len < 34 || road.width < 6) continue;
+        const last = road.pts.length - 1;
+        const ends = [
+            { p: road.pts[0], q: road.pts[1] },
+            { p: road.pts[last], q: road.pts[last - 1] },
+        ];
+        for (const end of ends) {
+            const key = Math.round(end.p[0]) + ',' + Math.round(end.p[1]);
+            if (!nodes.has(key) || usedNodes.has(key)) continue;
+            usedNodes.add(key);
+            const dx = end.p[0] - end.q[0];
+            const dz = end.p[1] - end.q[1];
+            const len = Math.hypot(dx, dz) || 1;
+            const ux = dx / len;
+            const uz = dz / len;
+            const dist = road.width / 2 + 3.6;
+            const cx = end.p[0] + ux * dist;
+            const cz = end.p[1] + uz * dist;
+            if (!collide(cx, cz, 1.2)) {
+                pushQuadXZ(crossAcc, cx, cz, ux, uz, road.width * 0.94, 3.1, 0.165, 1, 1);
+                crosswalks++;
+            }
+            const junction = nodes.get(key) || [];
+            if (lightSpots.length < 280 && junction.length >= 2 && road.width >= 8) {
+                const ax = -uz;
+                const az = ux;
+                const off = road.width / 2 + 1.9;
+                const lx = end.p[0] + ux * 1.4 + ax * off;
+                const lz = end.p[1] + uz * 1.4 + az * off;
+                if (!collide(lx, lz, 0.6)) {
+                    lightSpots.push({ x: lx, z: lz, a: Math.atan2(-ux, -uz) });
+                }
+            }
+            if (crosswalks > 1400 && lightSpots.length >= 280) break;
+        }
+        if (crosswalks > 1400 && lightSpots.length >= 280) break;
+    }
+
+    if (crossAcc.pos.length) {
+        const crossMesh = new THREE.Mesh(
+            accGeometry(crossAcc),
+            new THREE.MeshLambertMaterial({ map: zebraTexture(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })
+        );
+        crossMesh.receiveShadow = false;
+        group.add(crossMesh);
+    }
+
+    if (lightSpots.length) {
+        const poleGeo = new THREE.CylinderGeometry(0.09, 0.12, 3.9, 6);
+        poleGeo.translate(0, 1.95, 0);
+        const poles = new THREE.InstancedMesh(poleGeo, new THREE.MeshLambertMaterial({ color: 0x3b4046 }), lightSpots.length);
+        const boxGeo = new THREE.BoxGeometry(0.36, 0.98, 0.3);
+        boxGeo.translate(0, 3.62, 0);
+        const boxes = new THREE.InstancedMesh(boxGeo, new THREE.MeshLambertMaterial({ color: 0x1d2126 }), lightSpots.length);
+        const lampGeo = new THREE.SphereGeometry(0.105, 8, 6);
+        const redLights = new THREE.InstancedMesh(lampGeo, new THREE.MeshBasicMaterial({ color: 0xd6362c }), lightSpots.length);
+        const amberLights = new THREE.InstancedMesh(lampGeo, new THREE.MeshBasicMaterial({ color: 0xe0a52c }), lightSpots.length);
+        const greenLights = new THREE.InstancedMesh(lampGeo, new THREE.MeshBasicMaterial({ color: 0x2fbf6a }), lightSpots.length);
+        const m = new THREE.Matrix4();
+        const q = new THREE.Quaternion();
+        const one = new THREE.Vector3(1, 1, 1);
+        lightSpots.forEach((spot, index) => {
+            q.setFromEuler(new THREE.Euler(0, spot.a, 0));
+            m.compose(new THREE.Vector3(spot.x, 0, spot.z), q, one);
+            poles.setMatrixAt(index, m);
+            boxes.setMatrixAt(index, m);
+            const front = new THREE.Vector3(0, 0, 0.19);
+            const heights = [3.92, 3.62, 3.32];
+            const targets = [redLights, amberLights, greenLights];
+            for (let k = 0; k < 3; k++) {
+                const local = new THREE.Vector3(0, heights[k], front.z).applyQuaternion(q);
+                m.compose(new THREE.Vector3(spot.x + local.x, local.y, spot.z + local.z), q, one);
+                targets[k].setMatrixAt(index, m);
+            }
+        });
+        for (const mesh of [poles, boxes, redLights, amberLights, greenLights]) {
+            mesh.instanceMatrix.needsUpdate = true;
+            mesh.frustumCulled = false;
+            group.add(mesh);
+        }
+    }
+
     const walkTex = textures.sidewalk;
     walkTex.wrapS = THREE.RepeatWrapping;
     walkTex.wrapT = THREE.RepeatWrapping;
@@ -1838,6 +1958,7 @@ export function buildCity(scene, textures) {
         parked: [],
         animators: [],
         bumps: [],
+        trafficLights: lightSpots,
         spawn: spawn,
         updateTiles: updateTiles,
         setQuality: setQuality,
@@ -1850,9 +1971,11 @@ export function buildCity(scene, textures) {
             trees: trees.length,
             signs: signSpots.length,
             tiles: tileList.length,
+            crosswalks: crosswalks,
+            trafficLights: lightSpots.length,
             balconies: details ? details.userData.balconies : 0,
             acs: details ? details.userData.acs : 0,
             shops: details ? details.userData.shops : 0,
         },
     };
-                }
+            }
