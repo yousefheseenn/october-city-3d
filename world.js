@@ -1081,6 +1081,11 @@ function buildingDetails(group) {
     const balconySpots = [];
     const acSpots = [];
     const awningSpots = [];
+    const wallSpots = [];
+    const hedgeSpots = [];
+    const plotTreeSpots = [];
+    const WALL_BUDGET = 1300;
+    const TREE_BUDGET = 450;
 
     let floorsTotal = 0;
     for (const b of BUILDINGS) {
@@ -1112,6 +1117,25 @@ function buildingDetails(group) {
         }
         if (!edges.length) continue;
         edges.sort((a, c) => c.len - a.len);
+
+        // سور وهيدج وشجرة في حوش المبنى عشان الشارع ميخلصش على أرض فاضية
+        if (WALL_BUDGET > wallSpots.length && edges[0].len >= 8) {
+            const edge = edges[0];
+            const cx = edge.p0[0] + edge.dx * 0.5;
+            const cz = edge.p0[1] + edge.dz * 0.5;
+            const len = edge.len * 0.9;
+            const a = Math.atan2(edge.dx, edge.dz);
+            wallSpots.push({ x: cx + edge.nx * 2.9, z: cz + edge.nz * 2.9, a: a, w: len });
+            hedgeSpots.push({ x: cx + edge.nx * 2.2, z: cz + edge.nz * 2.2, a: a, w: len * 0.96 });
+            if (plotTreeSpots.length < TREE_BUDGET && Math.random() < 0.45) {
+                const t = 0.2 + Math.random() * 0.6;
+                plotTreeSpots.push({
+                    x: edge.p0[0] + edge.dx * t + edge.nx * 1.2,
+                    z: edge.p0[1] + edge.dz * t + edge.nz * 1.2,
+                    s: 0.75 + Math.random() * 0.45,
+                });
+            }
+        }
 
         // محل في الدور الأرضي بلافتة ومظلة
         if (b.h >= 5.2 && Math.random() < 0.72) {
@@ -1209,6 +1233,63 @@ function buildingDetails(group) {
         holder.add(mesh);
     }
 
+    const wallGeo = new THREE.BoxGeometry(1, 0.92, 0.34);
+    wallGeo.translate(0, 0.46, 0);
+    if (wallSpots.length) {
+        const walls = new THREE.InstancedMesh(wallGeo, new THREE.MeshLambertMaterial({ color: 0xcdc1ab }), wallSpots.length);
+        const m = new THREE.Matrix4();
+        const q = new THREE.Quaternion();
+        for (let i = 0; i < wallSpots.length; i++) {
+            const spot = wallSpots[i];
+            q.setFromEuler(new THREE.Euler(0, spot.a + Math.PI / 2, 0));
+            m.compose(new THREE.Vector3(spot.x, 0, spot.z), q, new THREE.Vector3(Math.max(2, spot.w), 1, 1));
+            walls.setMatrixAt(i, m);
+        }
+        walls.instanceMatrix.needsUpdate = true;
+        walls.frustumCulled = false;
+        walls.receiveShadow = true;
+        holder.add(walls);
+    }
+
+    const hedgeGeo = new THREE.BoxGeometry(1, 0.78, 0.55);
+    hedgeGeo.translate(0, 0.39, 0);
+    if (hedgeSpots.length) {
+        const hedges = new THREE.InstancedMesh(hedgeGeo, new THREE.MeshLambertMaterial({ color: 0x44662f }), hedgeSpots.length);
+        const m = new THREE.Matrix4();
+        const q = new THREE.Quaternion();
+        for (let i = 0; i < hedgeSpots.length; i++) {
+            const spot = hedgeSpots[i];
+            q.setFromEuler(new THREE.Euler(0, spot.a + Math.PI / 2, 0));
+            m.compose(new THREE.Vector3(spot.x, 0, spot.z), q, new THREE.Vector3(Math.max(2, spot.w), 1, 1));
+            hedges.setMatrixAt(i, m);
+        }
+        hedges.instanceMatrix.needsUpdate = true;
+        hedges.frustumCulled = false;
+        holder.add(hedges);
+    }
+
+    if (plotTreeSpots.length) {
+        const leafGeo = new THREE.IcosahedronGeometry(2.1, 0);
+        const trunkGeo2 = new THREE.CylinderGeometry(0.2, 0.28, 3, 6);
+        const leaves = new THREE.InstancedMesh(leafGeo, new THREE.MeshLambertMaterial({ color: 0x4f7440 }), plotTreeSpots.length);
+        const trunks2 = new THREE.InstancedMesh(trunkGeo2, new THREE.MeshLambertMaterial({ color: 0x7d6446 }), plotTreeSpots.length);
+        const m = new THREE.Matrix4();
+        const q = new THREE.Quaternion();
+        for (let i = 0; i < plotTreeSpots.length; i++) {
+            const spot = plotTreeSpots[i];
+            const sc = new THREE.Vector3(spot.s, spot.s, spot.s);
+            m.compose(new THREE.Vector3(spot.x, 1.5 * spot.s, spot.z), q, sc);
+            trunks2.setMatrixAt(i, m);
+            m.compose(new THREE.Vector3(spot.x, 3.9 * spot.s, spot.z), q, sc);
+            leaves.setMatrixAt(i, m);
+        }
+        leaves.instanceMatrix.needsUpdate = true;
+        trunks2.instanceMatrix.needsUpdate = true;
+        leaves.frustumCulled = false;
+        trunks2.frustumCulled = false;
+        holder.add(leaves, trunks2);
+    }
+
     if (signAcc.pos.length) {
         const signs = new THREE.Mesh(
             accGeometry(signAcc),
@@ -1221,6 +1302,9 @@ function buildingDetails(group) {
     holder.userData.balconies = balconySpots.length;
     holder.userData.acs = acSpots.length;
     holder.userData.shops = awningSpots.length;
+    holder.userData.walls = wallSpots.length;
+    holder.userData.hedges = hedgeSpots.length;
+    holder.userData.gardenTrees = plotTreeSpots.length;
     group.add(holder);
     return holder;
 }
@@ -1692,8 +1776,8 @@ export function buildCity(scene, textures) {
             const x = p.x + nx * off * side;
             const z = p.z + nz * off * side;
             if (collide(x, z, 1.4)) continue;
-            if (palms.length < 1300 && Math.random() < 0.42) palms.push([x, z, 0.85 + Math.random() * 0.4]);
-            else if (trees.length < 800 && Math.random() < 0.4) trees.push([x, z, 0.8 + Math.random() * 0.5]);
+            if (palms.length < 1550 && Math.random() < 0.46) palms.push([x, z, 0.85 + Math.random() * 0.4]);
+            else if (trees.length < 1000 && Math.random() < 0.44) trees.push([x, z, 0.8 + Math.random() * 0.5]);
             if (road.cls !== 'service' && road.cls !== 'residential' && s % (step * 2) < step) lamps.push([x, z, p.a]);
         }
     }
@@ -1976,6 +2060,9 @@ export function buildCity(scene, textures) {
             balconies: details ? details.userData.balconies : 0,
             acs: details ? details.userData.acs : 0,
             shops: details ? details.userData.shops : 0,
+            walls: details ? details.userData.walls : 0,
+            hedges: details ? details.userData.hedges : 0,
+            gardenTrees: details ? details.userData.gardenTrees : 0,
         },
     };
-}
+                                              }
