@@ -1566,7 +1566,7 @@ export function buildCity(scene, textures) {
                 crosswalks++;
             }
             const junction = nodes.get(key) || [];
-            if (lightSpots.length < 280 && junction.length >= 2 && road.width >= 8) {
+            if (lightSpots.length < 260 && junction.length >= 2 && road.width >= 6) {
                 const ax = -uz;
                 const az = ux;
                 const off = road.width / 2 + 1.9;
@@ -1576,9 +1576,9 @@ export function buildCity(scene, textures) {
                     lightSpots.push({ x: lx, z: lz, a: Math.atan2(-ux, -uz) });
                 }
             }
-            if (crosswalks > 1400 && lightSpots.length >= 280) break;
+            if (crosswalks > 1400 && lightSpots.length >= 260) break;
         }
-        if (crosswalks > 1400 && lightSpots.length >= 280) break;
+        if (crosswalks > 1400 && lightSpots.length >= 260) break;
     }
 
     if (crossAcc.pos.length) {
@@ -1978,4 +1978,4 @@ export function buildCity(scene, textures) {
             shops: details ? details.userData.shops : 0,
         },
     };
-            }
+}
