@@ -998,6 +998,221 @@ function signAtlas(names) {
     return { texture: texture, uv: uv };
 }
 
+
+// ---------------- تفاصيل المباني: بلكونات وتكييفات ومحلات ----------------
+
+function shopSignAtlas(names) {
+    const cellW = 256, cellH = 64, cols = 8;
+    const rows = Math.max(1, Math.ceil(names.length / cols));
+    const canvas = canvas2d(cellW * cols, cellH * rows);
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const palettes = [
+        ['#1d3f66', '#ffffff'], ['#8f2b2b', '#fff3d8'], ['#14513c', '#f4f1e6'],
+        ['#5a2d64', '#ffe9f4'], ['#b8842a', '#1b1408'], ['#232830', '#ffd75e'],
+        ['#0f5b78', '#eaf6ff'], ['#7a3b18', '#ffefd6'],
+    ];
+    const uv = new Map();
+    names.forEach((name, index) => {
+        const cx = (index % cols) * cellW;
+        const cy = Math.floor(index / cols) * cellH;
+        const pal = palettes[index % palettes.length];
+        ctx.fillStyle = pal[0];
+        ctx.fillRect(cx + 2, cy + 2, cellW - 4, cellH - 4);
+        ctx.fillStyle = 'rgba(0,0,0,0.22)';
+        ctx.fillRect(cx + 2, cy + cellH - 8, cellW - 4, 6);
+        ctx.fillStyle = pal[1];
+        ctx.font = '700 36px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.direction = 'rtl';
+        ctx.fillText(name, cx + cellW / 2, cy + cellH / 2, cellW - 26);
+        uv.set(name, {
+            u0: (cx + 3) / canvas.width,
+            u1: (cx + cellW - 3) / canvas.width,
+            v0: 1 - (cy + cellH - 3) / canvas.height,
+            v1: 1 - (cy + 3) / canvas.height,
+        });
+    });
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.anisotropy = 4;
+    return { texture: texture, uv: uv };
+}
+
+function pushSignQuad(acc, cx, cz, nx, nz, y, w, h, rect) {
+    const tx = -nz;
+    const tz = nx;
+    const hw = w / 2;
+    const hh = h / 2;
+    const base = acc.pos.length / 3;
+    acc.pos.push(
+        cx - tx * hw, y - hh, cz - tz * hw,
+        cx - tx * hw, y + hh, cz - tz * hw,
+        cx + tx * hw, y + hh, cz + tz * hw,
+        cx + tx * hw, y - hh, cz + tz * hw
+    );
+    for (let i = 0; i < 4; i++) acc.nor.push(nx, 0, nz);
+    acc.uv.push(rect.u0, rect.v0, rect.u0, rect.v1, rect.u1, rect.v1, rect.u1, rect.v0);
+    acc.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+}
+
+function buildingDetails(group) {
+    const SHOP_NAMES = [
+        'سوبر ماركت', 'كافيه', 'صيدلية', 'مخبز', 'مطعم', 'جيم', 'كوافير', 'بقالة',
+        'موبايلات', 'عصائر', 'حلواني', 'فرن', 'مكتبة', 'ملابس', 'أحذية', 'مفروشات',
+        'أدوات منزلية', 'فطائر', 'مشويات', 'بيتزا', 'شاورما', 'كشري', 'عطارة', 'لحوم',
+        'دواجن', 'ألبان', 'مياه', 'غاز', 'سباكة', 'كهرباء',
+    ];
+    const atlas = shopSignAtlas(SHOP_NAMES);
+    const signAcc = makeAcc();
+    const balconySpots = [];
+    const acSpots = [];
+    const awningSpots = [];
+
+    let floorsTotal = 0;
+    for (const b of BUILDINGS) {
+        if (b.h < 7) continue;
+        floorsTotal += Math.max(0, Math.floor((b.h - 3.6) / 3.1));
+    }
+    const BALCONY_BUDGET = 1700;
+    const AC_BUDGET = 1300;
+    const pBalcony = Math.min(0.55, BALCONY_BUDGET / Math.max(1, floorsTotal));
+    const pAc = Math.min(0.5, AC_BUDGET / Math.max(1, floorsTotal));
+
+    for (const b of BUILDINGS) {
+        const n = b.pts.length;
+        if (n < 3) continue;
+        const edges = [];
+        for (let i = 0; i < n; i++) {
+            const p0 = b.pts[i];
+            const p1 = b.pts[(i + 1) % n];
+            const dx = p1[0] - p0[0];
+            const dz = p1[1] - p0[1];
+            const len = Math.hypot(dx, dz);
+            if (len < 5.2) continue;
+            let nx = dz / len;
+            let nz = -dx / len;
+            const mx = (p0[0] + p1[0]) / 2 - b.cx;
+            const mz = (p0[1] + p1[1]) / 2 - b.cz;
+            if (nx * mx + nz * mz < 0) { nx = -nx; nz = -nz; }
+            edges.push({ p0: p0, dx: dx, dz: dz, len: len, nx: nx, nz: nz });
+        }
+        if (!edges.length) continue;
+        edges.sort((a, c) => c.len - a.len);
+
+        // محل في الدور الأرضي بلافتة ومظلة
+        if (b.h >= 5.2 && Math.random() < 0.72) {
+            const edge = edges[0];
+            const cx = edge.p0[0] + edge.dx * 0.5;
+            const cz = edge.p0[1] + edge.dz * 0.5;
+            const width = Math.min(3.6, edge.len * 0.62);
+            const name = SHOP_NAMES[Math.floor(Math.random() * SHOP_NAMES.length)];
+            const rect = atlas.uv.get(name);
+            if (rect) {
+                pushSignQuad(signAcc, cx + edge.nx * 0.1, cz + edge.nz * 0.1, edge.nx, edge.nz, 2.5, width, 1.05, rect);
+                awningSpots.push({
+                    x: cx + edge.nx * 0.62, z: cz + edge.nz * 0.62, y: 3.16,
+                    a: Math.atan2(edge.nx, edge.nz), w: Math.min(4.4, edge.len * 0.72),
+                });
+            }
+        }
+
+        if (b.h < 7) continue;
+        const floors = Math.floor((b.h - 3.6) / 3.1);
+        for (let f = 0; f < floors; f++) {
+            const y = 3.95 + f * 3.1;
+            if (Math.random() < pBalcony) {
+                const edge = edges[Math.floor(Math.random() * Math.min(2, edges.length))];
+                const t = 0.24 + Math.random() * 0.52;
+                balconySpots.push({
+                    x: edge.p0[0] + edge.dx * t + edge.nx * 0.05,
+                    z: edge.p0[1] + edge.dz * t + edge.nz * 0.05,
+                    y: y,
+                    a: Math.atan2(edge.nx, edge.nz),
+                });
+            }
+            if (Math.random() < pAc) {
+                const edge = edges[Math.floor(Math.random() * edges.length)];
+                const t = 0.12 + Math.random() * 0.76;
+                acSpots.push({
+                    x: edge.p0[0] + edge.dx * t + edge.nx * 0.22,
+                    z: edge.p0[1] + edge.dz * t + edge.nz * 0.22,
+                    y: y + 1.6,
+                    a: Math.atan2(edge.nx, edge.nz),
+                });
+            }
+        }
+    }
+
+    const holder = new THREE.Group();
+
+    const placeInstances = (geometry, material, spots, offsetY) => {
+        if (!spots.length) return null;
+        const mesh = new THREE.InstancedMesh(geometry, material, spots.length);
+        const m = new THREE.Matrix4();
+        const q = new THREE.Quaternion();
+        const one = new THREE.Vector3(1, 1, 1);
+        for (let i = 0; i < spots.length; i++) {
+            const spot = spots[i];
+            q.setFromEuler(new THREE.Euler(0, spot.a, 0));
+            m.compose(new THREE.Vector3(spot.x, spot.y + (offsetY || 0), spot.z), q, one);
+            mesh.setMatrixAt(i, m);
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.frustumCulled = false;
+        mesh.receiveShadow = true;
+        holder.add(mesh);
+        return mesh;
+    };
+
+    const slab = new THREE.BoxGeometry(2.8, 0.16, 1.05);
+    slab.translate(0, 0, 0.52);
+    const rail = new THREE.BoxGeometry(2.8, 0.82, 0.08);
+    rail.translate(0, 0.49, 1.02);
+    const balconyGeo = mergeGeoms([slab, rail]);
+    placeInstances(balconyGeo, new THREE.MeshLambertMaterial({ color: 0xe6e0d4 }), balconySpots);
+
+    const acGeo = new THREE.BoxGeometry(0.82, 0.58, 0.44);
+    acGeo.translate(0, 0, 0.22);
+    placeInstances(acGeo, new THREE.MeshLambertMaterial({ color: 0xdedbd2 }), acSpots);
+
+    const awningTop = new THREE.BoxGeometry(1, 0.1, 1.2);
+    awningTop.translate(0, 0, 0.6);
+    const awningSkirt = new THREE.BoxGeometry(1, 0.34, 0.09);
+    awningSkirt.translate(0, -0.2, 1.16);
+    const awningGeo = mergeGeoms([awningTop, awningSkirt]);
+    if (awningSpots.length) {
+        const mesh = new THREE.InstancedMesh(awningGeo, new THREE.MeshLambertMaterial({ color: 0x9c3b32 }), awningSpots.length);
+        const m = new THREE.Matrix4();
+        const q = new THREE.Quaternion();
+        for (let i = 0; i < awningSpots.length; i++) {
+            const spot = awningSpots[i];
+            q.setFromEuler(new THREE.Euler(0, spot.a, 0));
+            m.compose(new THREE.Vector3(spot.x, spot.y, spot.z), q, new THREE.Vector3(spot.w, 1, 1));
+            mesh.setMatrixAt(i, m);
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.frustumCulled = false;
+        holder.add(mesh);
+    }
+
+    if (signAcc.pos.length) {
+        const signs = new THREE.Mesh(
+            accGeometry(signAcc),
+            new THREE.MeshBasicMaterial({ map: atlas.texture, transparent: true, side: THREE.DoubleSide })
+        );
+        signs.frustumCulled = false;
+        holder.add(signs);
+    }
+
+    holder.userData.balconies = balconySpots.length;
+    holder.userData.acs = acSpots.length;
+    holder.userData.shops = awningSpots.length;
+    group.add(holder);
+    return holder;
+}
+
 export function buildCity(scene, textures) {
     const group = new THREE.Group();
     scene.add(group);
@@ -1338,6 +1553,8 @@ export function buildCity(scene, textures) {
         tileList.push({ cx: tile.cx / tile.n, cz: tile.cz / tile.n, hi: hi, lo: lo });
     }
 
+    const details = buildingDetails(group);
+
     // ---------------- النخل والشجر وأعمدة النور ----------------
 
     const palms = [];
@@ -1590,6 +1807,7 @@ export function buildCity(scene, textures) {
     updateTiles(spawn.x, spawn.z);
 
     const setQuality = (level) => {
+        if (details) details.visible = level === 'high';
         if (level === 'high') {
             view.hi = 1200;
             view.lo = 3400;
@@ -1632,6 +1850,9 @@ export function buildCity(scene, textures) {
             trees: trees.length,
             signs: signSpots.length,
             tiles: tileList.length,
+            balconies: details ? details.userData.balconies : 0,
+            acs: details ? details.userData.acs : 0,
+            shops: details ? details.userData.shops : 0,
         },
     };
-}
+                }
