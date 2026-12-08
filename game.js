@@ -1,5 +1,5 @@
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js';
-import { HALF, CITY, ROAD_HALF, EXTENT, CENTER, ROADS, buildCity, makeTextures, mergeGeoms, nextRoad, roadPoint } from './world.js?v=20261208d';
+import { HALF, CITY, ROAD_HALF, EXTENT, CENTER, ROADS, buildCity, makeTextures, mergeGeoms, nextRoad, roadPoint } from './world.js?v=20261208e';
 
 const canvas = document.getElementById('scene');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -7,12 +7,12 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.08;
+renderer.toneMappingExposure = 1.12;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.Fog(0xc6d6e4, 340, 1500);
+scene.fog = new THREE.Fog(0xd6e2ee, 420, 1900);
 
 const camera = new THREE.PerspectiveCamera(64, window.innerWidth / window.innerHeight, 0.5, 3000);
 camera.position.set(0, 9, -18);
@@ -25,19 +25,25 @@ function makeSky() {
     c.height = 512;
     const ctx = c.getContext('2d');
     const grad = ctx.createLinearGradient(0, 0, 0, 512);
-    grad.addColorStop(0, '#2f6bb0');
-    grad.addColorStop(0.42, '#7fb0d8');
-    grad.addColorStop(0.72, '#cfe0ea');
-    grad.addColorStop(1, '#e9e2d4');
+    grad.addColorStop(0, '#1d5aa2');
+    grad.addColorStop(0.3, '#4b8cc4');
+    grad.addColorStop(0.58, '#8db9d8');
+    grad.addColorStop(0.8, '#c6dae6');
+    grad.addColorStop(1, '#eee6d4');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 1024, 512);
     // وهج الشمس
-    const glow = ctx.createRadialGradient(760, 150, 10, 760, 150, 300);
-    glow.addColorStop(0, 'rgba(255,244,214,0.95)');
-    glow.addColorStop(0.25, 'rgba(255,232,180,0.35)');
-    glow.addColorStop(1, 'rgba(255,232,180,0)');
+    const glow = ctx.createRadialGradient(760, 132, 6, 760, 132, 360);
+    glow.addColorStop(0, 'rgba(255,250,232,1)');
+    glow.addColorStop(0.12, 'rgba(255,242,206,0.75)');
+    glow.addColorStop(0.35, 'rgba(255,232,182,0.28)');
+    glow.addColorStop(1, 'rgba(255,232,182,0)');
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, 1024, 512);
+    ctx.beginPath();
+    ctx.arc(760, 132, 22, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255,253,244,1)';
+    ctx.fill();
     // سحاب
     for (let i = 0; i < 26; i++) {
         const x = Math.random() * 1024;
@@ -63,11 +69,11 @@ function makeSky() {
 }
 const sky = makeSky();
 
-const hemi = new THREE.HemisphereLight(0xd8e8f6, 0xa89880, 0.62);
+const hemi = new THREE.HemisphereLight(0xdcecfb, 0xb3a58c, 0.7);
 scene.add(hemi);
-const ambient = new THREE.AmbientLight(0xffffff, 0.1);
+const ambient = new THREE.AmbientLight(0xffffff, 0.12);
 scene.add(ambient);
-const sun = new THREE.DirectionalLight(0xfff0d4, 2.4);
+const sun = new THREE.DirectionalLight(0xfff4e2, 2.6);
 sun.position.set(220, 320, 160);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
@@ -82,7 +88,7 @@ sun.shadow.normalBias = 0.6;
 sun.shadow.camera.updateProjectionMatrix();
 scene.add(sun);
 scene.add(sun.target);
-const fill = new THREE.DirectionalLight(0xbfd2e8, 0.4);
+const fill = new THREE.DirectionalLight(0xc4d8ee, 0.36);
 fill.position.set(-180, 120, -200);
 scene.add(fill);
 
@@ -227,7 +233,7 @@ playerCar.group.position.set(player.x, 0, player.z);
 
 // ---------------- المرور ----------------
 
-const TRAFFIC = 110;
+const TRAFFIC = 150;
 const dyn = (mesh) => {
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     mesh.frustumCulled = false;
@@ -284,7 +290,7 @@ trafficRoof.instanceColor.needsUpdate = true;
 // ---------------- عربيات واقفة ----------------
 
 const parkedSpots = [];
-for (let attempt = 0; attempt < 900 && parkedSpots.length < 130; attempt++) {
+for (let attempt = 0; attempt < 1200 && parkedSpots.length < 165; attempt++) {
     const road = ROAD_POOL[Math.floor(Math.random() * ROAD_POOL.length)];
     const s = Math.random() * road.len;
     const p = roadPoint(road, s);
@@ -1772,8 +1778,8 @@ function applyQuality() {
     const high = quality === 'high';
     city.setQuality(quality);
     sun.castShadow = high;
-    scene.fog.near = low ? 90 : high ? 340 : 200;
-    scene.fog.far = low ? 520 : high ? 1700 : 1000;
+    scene.fog.near = low ? 130 : high ? 420 : 250;
+    scene.fog.far = low ? 560 : high ? 1900 : 1150;
     renderer.setPixelRatio(low ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.setSize(window.innerWidth, window.innerHeight);
     pedTorso.count = low ? 70 : high ? PEDS : 165;
@@ -1903,8 +1909,34 @@ window.addEventListener('resize', () => {
 const clock = new THREE.Clock();
 updateCamera(0.016, true);
 
+// لو الجهاز تعبان، ننزّل الجرافيكس لوحده عشان اللعبة تفضل سلسة
+let perfAccum = 0;
+let perfFrames = 0;
+let perfSlow = 0;
+function watchPerf(rawDt) {
+    perfAccum += rawDt;
+    perfFrames += 1;
+    if (perfAccum < 1) return;
+    const fps = perfFrames / perfAccum;
+    perfAccum = 0;
+    perfFrames = 0;
+    if (fps < 26 && quality !== 'low') {
+        perfSlow += 1;
+        if (perfSlow >= 3) {
+            quality = QUALITY[Math.min(QUALITY.length - 1, QUALITY.indexOf(quality) + 1)];
+            applyQuality();
+            say('خفّضت الجرافيكس عشان اللعبة تبقى سلسة', 2.8);
+            perfSlow = 0;
+        }
+    } else if (fps > 42) {
+        perfSlow = 0;
+    }
+}
+
 function frame() {
-    const dt = Math.min(0.05, clock.getDelta());
+    const rawDt = clock.getDelta();
+    const dt = Math.min(0.05, rawDt);
+    if (rawDt < 0.4 && document.visibilityState === 'visible') watchPerf(rawDt);
     const elapsed = clock.elapsedTime;
     if (state.running) {
         state.time += dt;
